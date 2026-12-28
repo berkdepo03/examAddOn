@@ -1223,14 +1223,26 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
       for (let i = 0; i < classes.length; i++) {
         const c = classes[i];
+        const preSig = Core.computeTableRosterSignature(targetDoc);
+        const preCls = (Core.detectEokulPage(targetDoc).classMeta || {}).canonicalKey || "";
+        crawl.preActionSignature = preSig;
+        crawl.preActionClassKey = preCls;
         statusBox.className = "box warn";
-        statusBox.textContent = \`🤖 Taranıyor (\${i + 1}/\${classes.length}): \${c.shortClassName}…\`;
+        statusBox.textContent = \`🤖 (\${i + 1}/\${classes.length}) \${c.shortClassName} seçiliyor ve listeleniyor…\`;
         classSel.value = c.value;
         classSel.dispatchEvent(new Event("change", { bubbles: true }));
+        await new Promise((r) => setTimeout(r, 350));
         const chosenL = Core.pickMainLessonOption(Core.getRealLessonOptions(targetDoc), prefLesson);
         if (lessonSel && chosenL) lessonSel.value = chosenL.value;
         if (listBtn) listBtn.click();
-        await new Promise((r) => setTimeout(r, 120));
+        await new Promise((r) => setTimeout(r, 500));
+        const readiness = Core.evaluateCrawlExtractionReadiness(targetDoc, crawl, c, { pageReloadedSinceAction: false });
+        if (!readiness.ready) {
+          statusBox.textContent = \`⏳ \${readiness.waitingMessage}\`;
+          await new Promise((r) => setTimeout(r, 600));
+        }
+        statusBox.textContent = \`🔍 (\${i + 1}/\${classes.length}) \${c.shortClassName} doğrulandı · Çekim öncesi kontrollü bekleniyor…\`;
+        await new Promise((r) => setTimeout(r, 700));
         const cmp = Core.comparePageRosterWithStored(targetDoc, labState.rosterSnapshotsByClass, {});
         if (cmp && cmp.ok) {
           const rec = Object.assign({}, cmp.extracted, {
@@ -1253,6 +1265,10 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         }
         labState.crawlState = crawl;
         renderLabProgressMatrix();
+        if (i + 1 < classes.length) {
+          statusBox.textContent = \`✓ \${c.shortClassName} çekildi · 1 sn sonra sonraki sınıfa geçiliyor…\`;
+          await new Promise((r) => setTimeout(r, 850));
+        }
       }
       statusBox.className = "box ok";
       statusBox.textContent = \`✓ Tüm \${classes.length} sınıf tarandı ve Durum tablosunda onaylandı!\`;

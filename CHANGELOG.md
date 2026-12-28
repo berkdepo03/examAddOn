@@ -2,6 +2,14 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.6.1] - 2026-12-28
+### Kontrollü Bekleme Süreleri, Yavaş Sayfa Yüklenme Koruması & Bayat Tablo Engeli
+- **Sakin ve Kademeli Bekleme Takvimi (`AUTO_CRAWL_TIMING`, `content-eokul.js`):**
+  - Çok hızlı geçişlerin e-Okul'da eksik veya kaymış veri üretmesini engellemek için her aşamaya kontrollü bekleme süreleri eklendi: sayfa yükleme oturma beklemesi (`1.2 sn`), sınıf seçimi sonrası (`1.4 sn`), ana branş seçimi sonrası (`1.0 sn`), `Listele` sonrası veri doğrulama beklemesi (`1.5 sn`) ve veri çekiminden sonra sıradaki sınıfa geçmeden önce (`1.1 sn`).
+- **Sayfa Tam Yüklenmeden Veri Çekmeme Koruması (`isPageBusyLoading`, `evaluateCrawlExtractionReadiness`, `computeTableRosterSignature`):**
+  - `document.readyState !== "complete"` veya ASP.NET `PageRequestManager.get_isInAsyncPostBack()` aktifken ya da `#dgListem` boşken veri çekimi kesinlikle yapılmaz; e-Okul yavaş yükleniyorsa 20 saniyeye kadar 0.65 sn aralıklarla canlı sayaçla (`⏳ Liste yüklenmesi bekleniyor… (4 sn)`) beklenir (10 sn sonra tablo hâlâ boşsa `Listele` 1 kez güvenle yenilenir).
+  - `#dgListem` tablo parmak izi (`computeTableRosterSignature`) ile önceki sınıftan kalan bayat satırların yeni sınıf adına yanlışlıkla çekilmesi engellenir; veri geldiği doğrulandıktan sonra `1.5 sn` bekleyip son kez doğruladıktan sonra çekim yapılır.
+
 ## [1.6.0] - 2026-12-28
 ### Otomatik Çoklu Sınıf Listesi Çekme (Ana Branş Gezgini) & e-Okul Şablonlu Durum / Onay Tablosu
 - **ASP.NET PostBack Dayanıklı Otomatik Çoklu Sınıf Gezgini (`createAutoCrawlState`, `pickMainLessonOption`, `content-eokul.js`):**

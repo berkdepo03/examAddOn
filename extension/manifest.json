@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)",
   "short_name": "examAddOn",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.",
   "homepage_url": "https://github.com/berkdepo03/examAddOn",
   "permissions": [

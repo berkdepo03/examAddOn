@@ -1247,4 +1247,128 @@ test("24. e-Okul şablonlu Sınıf & Not Girişi Durum Tablosu (1.Y, 2.Y, Etkinl
   assert.match(htmlSrc, /data-ext-tab="progress"/);
 });
 
+test("25. Kontrollü bekleme takvimi, yavaş sayfa koruması ve bayat tablo engeli (v1.6.1)", () => {
+  // 1) Bekleme süreleri güvenli alt sınırların üzerinde olmalı
+  assert.ok(Core.AUTO_CRAWL_TIMING.pageSettleWaitMs >= 1000);
+  assert.ok(Core.AUTO_CRAWL_TIMING.afterClassSelectWaitMs >= 1200);
+  assert.ok(Core.AUTO_CRAWL_TIMING.afterLessonSelectWaitMs >= 900);
+  assert.ok(Core.AUTO_CRAWL_TIMING.preExtractVerifyWaitMs >= 1500);
+  assert.ok(Core.AUTO_CRAWL_TIMING.afterExtractNextClassMs >= 1000);
+  assert.ok(Core.AUTO_CRAWL_TIMING.maxWaitForPageReadyMs >= 15000);
+
+  function mkCell(txt) {
+    return {
+      tagName: "TD",
+      textContent: txt,
+      children: [],
+      cloneNode() { return { textContent: txt, querySelectorAll() { return []; } }; },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+  }
+  function mkRow(cells) {
+    return {
+      tagName: "TR",
+      children: cells,
+      getAttribute() { return null; },
+    };
+  }
+  function makeMockDoc({ readyState = "complete", asyncBusy = false, selectedClassVal = "c2", selectedClassLabel = "5. Sınıf / O Şubesi", students = [] }) {
+    const tbody = {
+      tagName: "TBODY",
+      children: [
+        mkRow([mkCell("Okul No"), mkCell("Adı Soyadı"), mkCell("1.Sınav")]),
+        ...students.map(([no, nm, s1]) => mkRow([mkCell(no), mkCell(nm), mkCell(s1 || "")])),
+      ],
+    };
+    const tbl = { id: "dgListem", tagName: "TABLE", children: [tbody] };
+    const classSel = {
+      tagName: "SELECT",
+      value: selectedClassVal,
+      selectedIndex: 0,
+      options: [{ value: selectedClassVal, textContent: selectedClassLabel }],
+    };
+    return {
+      readyState,
+      defaultView: {
+        Sys: {
+          WebForms: {
+            PageRequestManager: {
+              getInstance: () => ({ get_isInAsyncPostBack: () => asyncBusy }),
+            },
+          },
+        },
+      },
+      getElementById(id) {
+        if (id === "dgListem") return students.length > 0 ? tbl : null;
+        if (id === "ddlSinifiSubesi") return classSel;
+        return null;
+      },
+      querySelectorAll() { return []; },
+    };
+  }
+
+  const target5o = { value: "c2", shortClassName: "5-O", canonicalKey: "5-o" };
+
+  // 2) Sayfa hâlâ yükleniyorsa (readyState !== "complete") asla hazır dönmemeli!
+  const docLoading = makeMockDoc({
+    readyState: "interactive",
+    students: [["201", "DENEME ÖĞRENCİ A", "90"]],
+  });
+  assert.equal(Core.isPageBusyLoading(docLoading), true);
+  const resLoading = Core.evaluateCrawlExtractionReadiness(docLoading, {}, target5o);
+  assert.equal(resLoading.ready, false);
+  assert.equal(resLoading.reason, "page_loading");
+
+  // 3) ASP.NET UpdatePanel async postback aktifken asla hazır dönmemeli!
+  const docAsync = makeMockDoc({
+    readyState: "complete",
+    asyncBusy: true,
+    students: [["201", "DENEME ÖĞRENCİ A", "90"]],
+  });
+  assert.equal(Core.isPageBusyLoading(docAsync), true);
+  const resAsync = Core.evaluateCrawlExtractionReadiness(docAsync, {}, target5o);
+  assert.equal(resAsync.ready, false);
+  assert.equal(resAsync.reason, "page_loading");
+
+  // 4) Sınıf değişmiş ama UpdatePanel tablosu hâlâ önceki sınıfın (6-E) bayat satırlarını gösteriyorsa ENGELLENMELİ!
+  const oldClassDoc = makeMockDoc({
+    selectedClassVal: "c1",
+    selectedClassLabel: "6. Sınıf / E Şubesi",
+    students: [["101", "ÖRNEK ÖĞRENCİ BİR", "90"], ["102", "ÖRNEK ÖĞRENCİ İKİ", "80"]],
+  });
+  const oldSig = Core.computeTableRosterSignature(oldClassDoc);
+  assert.ok(oldSig.length > 0);
+
+  const staleDoc = makeMockDoc({
+    selectedClassVal: "c2",
+    selectedClassLabel: "5. Sınıf / O Şubesi",
+    students: [["101", "ÖRNEK ÖĞRENCİ BİR", "90"], ["102", "ÖRNEK ÖĞRENCİ İKİ", "80"]],
+  });
+  const resStale = Core.evaluateCrawlExtractionReadiness(
+    staleDoc,
+    { preActionSignature: oldSig, preActionClassKey: "6-e" },
+    target5o,
+    { pageReloadedSinceAction: false }
+  );
+  assert.equal(resStale.ready, false);
+  assert.equal(resStale.reason, "stale_previous_table");
+
+  // 5) Gerçek yeni sınıf (5-O) satırları yüklendiğinde hazır dönmeli!
+  const freshDoc = makeMockDoc({
+    selectedClassVal: "c2",
+    selectedClassLabel: "5. Sınıf / O Şubesi",
+    students: [["201", "DENEME ÖĞRENCİ A", "92"], ["202", "DENEME ÖĞRENCİ B", "84"]],
+  });
+  const resFresh = Core.evaluateCrawlExtractionReadiness(
+    freshDoc,
+    { preActionSignature: oldSig, preActionClassKey: "6-e" },
+    target5o,
+    { pageReloadedSinceAction: false }
+  );
+  assert.equal(resFresh.ready, true);
+  assert.equal(resFresh.reason, "ready");
+  assert.equal(resFresh.studentRowCount, 2);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

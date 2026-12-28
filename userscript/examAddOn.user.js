@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
 // @namespace    https://github.com/berkdepo03/examAddOn
-// @version      1.6.0
+// @version      1.6.1
 // @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v1.0.0–v1.1.0) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
 // @author       berkdepo03
 // @homepageURL  https://github.com/berkdepo03/examAddOn
@@ -24,7 +24,7 @@
 /*
  * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
  * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
- * Sürüm: examAddOn v1.6.0 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
+ * Sürüm: examAddOn v1.6.1 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
  */
 (function bootstrapExamAddOnUserscript() {
   "use strict";
@@ -184,7 +184,7 @@
 
   // 1. Çekirdek Motor (shared-eokul-core.js)
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.6.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.6.1
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -199,7 +199,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.6.0";
+  const EXTENSION_VERSION = "1.6.1";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -1586,6 +1586,181 @@
 
   const AUTO_CRAWL_STALE_MS = 15 * 60 * 1000;
 
+  /**
+   * Kontrollü ve yavaş e-Okul sunucularına dayanıklı otomatik veri çekim bekleme süreleri (ms).
+   * - Sayfa tamamen yüklenmeden ve ASP.NET PostBack/UpdatePanel tamamlanmadan asla veri çekilmez.
+   * - Veri geldiği doğrulandıktan sonra çekimden önce 1.5 sn ek doğrulama beklemesi,
+   *   çekim sonrasında sonraki sınıfa geçmeden önce 1.1 sn sakin bekleme uygulanır.
+   */
+  const AUTO_CRAWL_TIMING = Object.freeze({
+    pageSettleWaitMs: 1200,
+    afterClassSelectWaitMs: 1400,
+    afterLessonSelectWaitMs: 1000,
+    afterListClickInitialWaitMs: 1400,
+    preExtractVerifyWaitMs: 1500,
+    afterExtractNextClassMs: 1100,
+    readyPollIntervalMs: 650,
+    retryListAfterMs: 10000,
+    maxWaitForPageReadyMs: 20000,
+  });
+
+  /**
+   * #dgListem öğrenci tablosunun deterministik parmak izini çıkarır.
+   * Aynı sayfada (UpdatePanel / yavaş yenileme) önceki sınıfın bayat satırlarının
+   * yeni seçilen sınıf adına yanlışlıkla çekilmesini engellemek için kullanılır.
+   */
+  function computeTableRosterSignature(doc) {
+    const table = findGradeTable(doc);
+    if (!table) return "";
+    const rows = getDirectTableRows(table);
+    if (rows.length < 2) return "";
+    const headerInfo = inspectHeaderColumns(rows[0]);
+    const { noColIdx, nameColIdx } = headerInfo;
+    const keys = [];
+    for (let i = 1; i < rows.length; i++) {
+      const cells = getDirectRowCells(rows[i]);
+      if (cells.length < 2) continue;
+      const noTxt = normalizeNo(readCleanCellText(cells[noColIdx]));
+      const nameTxt = asciiFoldTr(readCleanCellText(cells[nameColIdx]));
+      if (noTxt && nameTxt) {
+        keys.push(`${noTxt}:${nameTxt.slice(0, 12)}`);
+      }
+    }
+    if (keys.length === 0) return "";
+    const sample =
+      keys.length <= 6
+        ? keys.join("|")
+        : [
+            keys[0],
+            keys[1],
+            keys[Math.floor(keys.length / 2)],
+            keys[keys.length - 2],
+            keys[keys.length - 1],
+          ].join("|");
+    return `${keys.length}#${sample}`;
+  }
+
+  /**
+   * Sayfanın veya ASP.NET WebForms UpdatePanel'in hâlâ yüklenme / sunucu bekleme
+   * durumunda olup olmadığını denetler.
+   */
+  function isPageBusyLoading(doc) {
+    if (!doc) return true;
+    if (typeof doc.readyState === "string" && doc.readyState !== "complete") {
+      return true;
+    }
+    try {
+      const win = doc.defaultView || (typeof window !== "undefined" ? window : null);
+      const prm =
+        win &&
+        win.Sys &&
+        win.Sys.WebForms &&
+        win.Sys.WebForms.PageRequestManager &&
+        typeof win.Sys.WebForms.PageRequestManager.getInstance === "function"
+          ? win.Sys.WebForms.PageRequestManager.getInstance()
+          : null;
+      if (prm && typeof prm.get_isInAsyncPostBack === "function" && prm.get_isInAsyncPostBack()) {
+        return true;
+      }
+    } catch {}
+    try {
+      if (typeof doc.querySelectorAll === "function") {
+        const busyEls = doc.querySelectorAll(
+          "[id*='UpdateProgress'], [id*='updProgress'], .loading, .progress-overlay"
+        );
+        for (const el of Array.from(busyEls || [])) {
+          if (!el || !el.style) continue;
+          const disp = String(el.style.display || "").toLowerCase();
+          const vis = String(el.style.visibility || "").toLowerCase();
+          if (disp === "block" || disp === "flex" || (disp !== "none" && vis === "visible")) {
+            return true;
+          }
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  /**
+   * Veri çekiminden önce sayfanın tamamen yüklendiğini, hedef sınıfın seçili olduğunu
+   * ve tablonun önceki sınıftan kalan bayat veri olmadığını doğrular.
+   */
+  function evaluateCrawlExtractionReadiness(doc, crawlState, target, options) {
+    const opts = Object.assign({ pageReloadedSinceAction: false }, options || {});
+    if (isPageBusyLoading(doc)) {
+      return {
+        ready: false,
+        reason: "page_loading",
+        waitingMessage: "Sayfa ve e-Okul verisi hâlâ yükleniyor, bekleniyor…",
+        tableSignature: "",
+        studentRowCount: 0,
+      };
+    }
+
+    const info = detectEokulPage(doc);
+    const classSel = doc && doc.getElementById("ddlSinifiSubesi");
+    const targetVal = target && target.value ? String(target.value) : "";
+    const targetKey = target && target.canonicalKey ? String(target.canonicalKey) : "";
+    const curVal = classSel ? String(classSel.value || "") : info.selectedClassValue || "";
+    const curKey = (info.classMeta && info.classMeta.canonicalKey) || "";
+
+    const matchesTargetClass =
+      (!targetVal && !targetKey) ||
+      (targetVal && curVal === targetVal) ||
+      (targetKey && curKey === targetKey);
+
+    if (!matchesTargetClass) {
+      return {
+        ready: false,
+        reason: "class_not_ready",
+        waitingMessage: `${(target && target.shortClassName) || "Hedef sınıf"} seçiminin sayfaya yansıması bekleniyor…`,
+        tableSignature: "",
+        studentRowCount: info.studentRowCount || 0,
+      };
+    }
+
+    if (!info.hasTable || info.studentRowCount === 0) {
+      return {
+        ready: false,
+        reason: "table_empty",
+        waitingMessage: `${(target && target.shortClassName) || "Sınıf"} öğrenci tablosunun yüklenmesi bekleniyor…`,
+        tableSignature: "",
+        studentRowCount: 0,
+      };
+    }
+
+    const tableSig = computeTableRosterSignature(doc);
+    const preSig = crawlState && crawlState.preActionSignature ? String(crawlState.preActionSignature) : "";
+    const preClassKey = crawlState && crawlState.preActionClassKey ? String(crawlState.preActionClassKey) : "";
+    const switchedFromDifferentClass = Boolean(
+      preClassKey && targetKey && preClassKey !== targetKey
+    );
+
+    if (
+      !opts.pageReloadedSinceAction &&
+      switchedFromDifferentClass &&
+      preSig &&
+      tableSig &&
+      tableSig === preSig
+    ) {
+      return {
+        ready: false,
+        reason: "stale_previous_table",
+        waitingMessage: "Önceki sınıfın tablosu yenileniyor; yeni sınıf listesinin gelmesi bekleniyor…",
+        tableSignature: tableSig,
+        studentRowCount: info.studentRowCount,
+      };
+    }
+
+    return {
+      ready: true,
+      reason: "ready",
+      waitingMessage: `${(target && target.shortClassName) || "Sınıf"} listesi doğrulandı (${info.studentRowCount} öğr.).`,
+      tableSignature: tableSig,
+      studentRowCount: info.studentRowCount,
+    };
+  }
+
   function createAutoCrawlState(params) {
     const p = params || {};
     const rawClasses = Array.isArray(p.classes) ? p.classes : [];
@@ -1616,12 +1791,17 @@
       finishedAt: "",
       finishedDateTimeTr: "",
       lastStepAt: now.getTime(),
+      phaseStartedAt: now.getTime(),
+      phaseDetail: "Başlatılıyor…",
+      preActionSignature: "",
+      preActionClassKey: "",
+      actionPageInstanceId: "",
       preferredLessonName: String(p.preferredLessonName || "").trim(),
       startClassValue: String(p.startClassValue || ""),
       startClassKey: String(p.startClassKey || ""),
       queue,
       currentIndex: 0,
-      phase: "select_class", // "select_class" | "select_lesson_and_list" | "click_list" | "extract_current"
+      phase: "select_class", // "select_class" | "select_lesson_and_list" | "click_list" | "verify_before_extract" | "extract_current"
       stepAttempts: 0,
       completedCount: 0,
       skippedCount: 0,
@@ -1661,16 +1841,22 @@
     next.changedCount = next.queue.filter((q) => q.status === "done" && q.hasChanges).length;
     next.currentIndex = index + 1;
     next.stepAttempts = 0;
+    next.preActionSignature = "";
+    next.preActionClassKey = "";
+    next.actionPageInstanceId = "";
     next.lastStepAt = Date.now();
+    next.phaseStartedAt = Date.now();
 
     if (next.currentIndex >= next.queue.length) {
       const doneNow = new Date();
       next.active = false;
       next.phase = "finished";
+      next.phaseDetail = "Tüm sınıflar tamamlandı ✓";
       next.finishedAt = doneNow.toISOString();
       next.finishedDateTimeTr = formatDateTimeTr(doneNow);
     } else {
       next.phase = "select_class";
+      next.phaseDetail = "Sonraki sınıfa geçiliyor…";
     }
     return next;
   }
@@ -3896,6 +4082,10 @@
     isValidEnteredEokulScoreValue,
     summarizeSlotProgressFromStudents,
     inspectClassGradeProgressFromPage,
+    AUTO_CRAWL_TIMING,
+    computeTableRosterSignature,
+    isPageBusyLoading,
+    evaluateCrawlExtractionReadiness,
     createAutoCrawlState,
     isAutoCrawlStateStale,
     markAutoCrawlItemResult,
@@ -4190,10 +4380,10 @@
 })();
   } else if (isEokulOrFile) {
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.6.0
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.6.1
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
- * - Otomatik çoklu sınıf gezgini (ASP.NET PostBack dayanıklı durum makinesi) ile sınıfları gezerek ana branş üzerinden
- *   listeleri kayıpsız çeker ve e-Okul şablonuna uygun Durum Tablosunda (Liste · 1.Y · 2.Y · Etkinlik · Proje) onaylar.
+ * - Kontrollü bekleme ve sayfa hazır doğrulamalı otomatik çoklu sınıf gezgini (ASP.NET PostBack/UpdatePanel dayanıklı) ile
+ *   sınıfları gezerek ana branş üzerinden listeleri kayıpsız çeker ve Durum Tablosunda (Liste · 1.Y · 2.Y · Etkinlik · Proje) onaylar.
  * - 4 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · 📊 Durum · ⚙️ Ayarlar) + başlıkta ? (Kullanım Rehberi & Sürüm).
  */
 (function initEokulContentBridge() {
@@ -4289,6 +4479,38 @@
   let selfRosterWriteInFlight = false;
   let crawlStepTimerId = null;
   let crawlStepInFlight = false;
+  const PAGE_INSTANCE_ID = `pg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+  const CRAWL_TIMING = Core.AUTO_CRAWL_TIMING || {
+    pageSettleWaitMs: 1200,
+    afterClassSelectWaitMs: 1400,
+    afterLessonSelectWaitMs: 1000,
+    afterListClickInitialWaitMs: 1400,
+    preExtractVerifyWaitMs: 1500,
+    afterExtractNextClassMs: 1100,
+    readyPollIntervalMs: 650,
+    retryListAfterMs: 10000,
+    maxWaitForPageReadyMs: 20000,
+  };
+
+  function scheduleCrawlResumeWhenWindowReady(delayMs) {
+    clearCrawlStepTimer();
+    const waitMs = Math.max(250, Number(delayMs) || CRAWL_TIMING.pageSettleWaitMs);
+    const arm = () => {
+      clearCrawlStepTimer();
+      crawlStepTimerId = setTimeout(() => {
+        void runAutoCrawlStep();
+      }, waitMs);
+    };
+    if (document.readyState === "complete") {
+      arm();
+    } else {
+      window.addEventListener("load", arm, { once: true });
+      // Güvenlik yedek zamanlayıcısı (load olayı gecikirse)
+      crawlStepTimerId = setTimeout(() => {
+        void runAutoCrawlStep();
+      }, waitMs + 2500);
+    }
+  }
 
   async function syncCurrentClassGradeProgress(extraTransferredSlots) {
     const stored = await storageGet(["hoClassProgressByClass", "hoPulledRostersByClass"]);
@@ -4387,17 +4609,16 @@
       startClassKey: info.classMeta.canonicalKey,
     });
     crawl.lastStepAt = Date.now();
+    crawl.phaseStartedAt = Date.now();
+    crawl.phaseDetail = `Kontrollü tarama başlıyor (${classes[0].shortClassName})…`;
     uiState.preferredCrawlLesson = prefLesson;
     uiState.open = true;
     uiState.tab = "progress";
-    uiState.notice = `Otomatik sınıf taraması başlatıldı (${classes.length} sınıf · Ana Branş: ${prefLesson || "İlk Ders"}). Her sınıf yalnızca okunur; not değişikliği veya Kaydet işlemi yapılmaz.`;
+    uiState.notice = `Otomatik sınıf taraması başlatıldı (${classes.length} sınıf · Ana Branş: ${prefLesson || "İlk Ders"}). Her adımda sayfa yüklenmesi ve veri gelişi kontrollü beklenir; hiçbir not değiştirilmez veya Kaydet'e basılmaz.`;
     uiState.noticeTone = "ok";
     await saveCrawlState(crawl);
     renderDock();
-    clearCrawlStepTimer();
-    crawlStepTimerId = setTimeout(() => {
-      void runAutoCrawlStep();
-    }, 220);
+    scheduleCrawlResumeWhenWindowReady(650);
     return { ok: true, crawlState: crawl };
   }
 
@@ -4408,6 +4629,7 @@
       active: false,
       stoppedByUser: true,
       phase: "stopped",
+      phaseDetail: "Kullanıcı tarafından durduruldu.",
       finishedAt: new Date().toISOString(),
       finishedDateTimeTr: Core.formatDateTimeTr(new Date()),
       lastStepAt: Date.now(),
@@ -4419,6 +4641,13 @@
     uiState.noticeTone = "warn";
     renderDock();
     return { ok: true, crawlState: stopped };
+  }
+
+  function scheduleNextCrawlTick(delayMs) {
+    clearCrawlStepTimer();
+    crawlStepTimerId = setTimeout(() => {
+      void runAutoCrawlStep();
+    }, Math.max(200, Number(delayMs) || CRAWL_TIMING.readyPollIntervalMs));
   }
 
   async function runAutoCrawlStep() {
@@ -4438,6 +4667,7 @@
       const doneState = Object.assign({}, crawl, {
         active: false,
         phase: "finished",
+        phaseDetail: "Tüm sınıflar tamamlandı ✓",
         finishedAt: new Date().toISOString(),
         finishedDateTimeTr: Core.formatDateTimeTr(new Date()),
       });
@@ -4448,35 +4678,65 @@
 
     crawlStepInFlight = true;
     try {
+      const nowMs = Date.now();
+      const phaseElapsedMs = nowMs - (Number(crawl.phaseStartedAt) || nowMs);
+
+      // GENEL SAYFA YÜKLEME KORUMASI: Sayfa veya ASP.NET UpdatePanel hâlâ meşgulse asla acele etme!
+      if (Core.isPageBusyLoading(document)) {
+        if (phaseElapsedMs < CRAWL_TIMING.maxWaitForPageReadyMs) {
+          const sec = Math.max(1, Math.round(phaseElapsedMs / 1000));
+          const waitingState = Object.assign({}, crawl, {
+            lastStepAt: nowMs,
+            phaseDetail: `⏳ Sayfa yüklenmesi bekleniyor… (${sec} sn)`,
+          });
+          await saveCrawlState(waitingState);
+          renderDock();
+          scheduleNextCrawlTick(CRAWL_TIMING.readyPollIntervalMs);
+          return;
+        }
+      }
+
       const classSel = document.getElementById("ddlSinifiSubesi");
       const lessonSel = document.getElementById("ddlDersler");
       const listBtn = document.getElementById("btnListele");
       const info = Core.detectEokulPage(document);
 
       if (!classSel) {
+        if (phaseElapsedMs < CRAWL_TIMING.maxWaitForPageReadyMs) {
+          const sec = Math.max(1, Math.round(phaseElapsedMs / 1000));
+          const waitingState = Object.assign({}, crawl, {
+            lastStepAt: nowMs,
+            phaseDetail: `⏳ e-Okul sınıf menüsü yükleniyor… (${sec} sn)`,
+          });
+          await saveCrawlState(waitingState);
+          renderDock();
+          scheduleNextCrawlTick(CRAWL_TIMING.readyPollIntervalMs);
+          return;
+        }
         await stopMultiClassAutoCrawl(
-          "Sınıf seçim menüsü (#ddlSinifiSubesi) bu sayfada bulunamadığı için tarama durduruldu."
+          "Sınıf seçim menüsü (#ddlSinifiSubesi) yüklenemediği için tarama güvenli biçimde durduruldu."
         );
         return;
       }
 
+      const curKey = info.classMeta.canonicalKey;
+      const onTargetClass =
+        (target.value && String(classSel.value) === String(target.value)) ||
+        (curKey && target.canonicalKey && curKey === target.canonicalKey);
+
       // ADIM 1: Hedef sınıfı seç
       if (crawl.phase === "select_class") {
-        const curKey = info.classMeta.canonicalKey;
-        const alreadyOnTarget =
-          (target.value && String(classSel.value) === String(target.value)) ||
-          (curKey && target.canonicalKey && curKey === target.canonicalKey);
-
-        if (alreadyOnTarget) {
+        if (onTargetClass) {
           const next = Object.assign({}, crawl, {
             phase: "select_lesson_and_list",
+            phaseStartedAt: nowMs,
+            phaseDetail: `${target.shortClassName} seçili · Ana branş kontrol ediliyor…`,
             stepAttempts: 0,
-            lastStepAt: Date.now(),
+            lastStepAt: nowMs,
           });
           await saveCrawlState(next);
           renderDock();
-          crawlStepInFlight = false;
-          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 160);
+          scheduleNextCrawlTick(550);
           return;
         }
 
@@ -4490,71 +4750,86 @@
           });
           await saveCrawlState(next);
           renderDock();
-          if (next.active) {
-            crawlStepInFlight = false;
-            crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 250);
-          }
+          if (next.active) scheduleNextCrawlTick(CRAWL_TIMING.afterExtractNextClassMs);
           return;
         }
 
+        const preSig = Core.computeTableRosterSignature(document);
         const next = Object.assign({}, crawl, {
           phase: "select_lesson_and_list",
+          phaseStartedAt: nowMs,
+          phaseDetail: `${target.shortClassName} seçiliyor, ders listesi bekleniyor…`,
+          preActionSignature: preSig,
+          preActionClassKey: curKey,
+          actionPageInstanceId: PAGE_INSTANCE_ID,
           stepAttempts: 0,
-          lastStepAt: Date.now(),
+          lastStepAt: nowMs,
         });
         await saveCrawlState(next);
         renderDock();
         dispatchSelectChange(classSel, target.value);
-        // ASP.NET PostBack sayfayı yenilemezse (UpdatePanel / yerel test), bekleme sonrası devam et
-        crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 1100);
+        // ASP.NET PostBack sayfayı yenilemezse kontrollü bekleme sonrası kontrol et
+        scheduleNextCrawlTick(CRAWL_TIMING.afterClassSelectWaitMs);
         return;
       }
 
-      // ADIM 2: Ana branşı seç (sınıf listesi dersten bağımsız olduğundan tek ders seçilir)
+      // ADIM 2: Sınıf geçişinin sayfaya yansımasını bekle & Ana branşı seç
       if (crawl.phase === "select_lesson_and_list") {
-        const curKey = info.classMeta.canonicalKey;
-        const onTargetClass =
-          (target.value && String(classSel.value) === String(target.value)) ||
-          (curKey && target.canonicalKey && curKey === target.canonicalKey);
-
         if (!onTargetClass) {
-          const attempts = (Number(crawl.stepAttempts) || 0) + 1;
-          if (attempts >= 3) {
-            const next = Core.markAutoCrawlItemResult(crawl, idx, {
-              status: "error",
-              note: "Sınıf geçişi tamamlanamadı.",
+          if (phaseElapsedMs < CRAWL_TIMING.maxWaitForPageReadyMs) {
+            const sec = Math.max(1, Math.round(phaseElapsedMs / 1000));
+            const waiting = Object.assign({}, crawl, {
+              lastStepAt: nowMs,
+              phaseDetail: `⏳ ${target.shortClassName} sınıfının yüklenmesi bekleniyor… (${sec} sn)`,
             });
-            await saveCrawlState(next);
+            await saveCrawlState(waiting);
             renderDock();
-            if (next.active) {
-              crawlStepInFlight = false;
-              crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 300);
-            }
+            scheduleNextCrawlTick(CRAWL_TIMING.readyPollIntervalMs);
             return;
           }
-          const retry = Object.assign({}, crawl, {
-            phase: "select_class",
-            stepAttempts: attempts,
-            lastStepAt: Date.now(),
+          const attempts = (Number(crawl.stepAttempts) || 0) + 1;
+          if (attempts < 2) {
+            const retry = Object.assign({}, crawl, {
+              phase: "select_class",
+              phaseStartedAt: nowMs,
+              phaseDetail: `${target.shortClassName} yeniden seçiliyor…`,
+              stepAttempts: attempts,
+              lastStepAt: nowMs,
+            });
+            await saveCrawlState(retry);
+            renderDock();
+            scheduleNextCrawlTick(CRAWL_TIMING.afterExtractNextClassMs);
+            return;
+          }
+          const next = Core.markAutoCrawlItemResult(crawl, idx, {
+            status: "error",
+            note: "Sınıf geçişi zaman aşımına uğradı.",
           });
-          await saveCrawlState(retry);
-          crawlStepInFlight = false;
-          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 450);
+          await saveCrawlState(next);
+          renderDock();
+          if (next.active) scheduleNextCrawlTick(CRAWL_TIMING.afterExtractNextClassMs);
           return;
         }
 
         const lessons = Core.getRealLessonOptions(document);
         if (lessonSel && lessons.length === 0) {
+          if (phaseElapsedMs < 6000) {
+            const waiting = Object.assign({}, crawl, {
+              lastStepAt: nowMs,
+              phaseDetail: `⏳ ${target.shortClassName} ders listesi bekleniyor…`,
+            });
+            await saveCrawlState(waiting);
+            renderDock();
+            scheduleNextCrawlTick(CRAWL_TIMING.readyPollIntervalMs);
+            return;
+          }
           const next = Core.markAutoCrawlItemResult(crawl, idx, {
             status: "skipped",
             note: "Bu sınıfta listelenecek ders bulunamadı.",
           });
           await saveCrawlState(next);
           renderDock();
-          if (next.active) {
-            crawlStepInFlight = false;
-            crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 250);
-          }
+          if (next.active) scheduleNextCrawlTick(CRAWL_TIMING.afterExtractNextClassMs);
           return;
         }
 
@@ -4562,48 +4837,156 @@
         if (lessonSel && chosenLesson && String(lessonSel.value) !== String(chosenLesson.value)) {
           const next = Object.assign({}, crawl, {
             phase: "click_list",
+            phaseStartedAt: nowMs,
+            phaseDetail: `Ana branş seçildi (${chosenLesson.label.slice(0, 22)}) · Listele hazırlanıyor…`,
             stepAttempts: 0,
-            lastStepAt: Date.now(),
+            lastStepAt: nowMs,
           });
           await saveCrawlState(next);
           renderDock();
           dispatchSelectChange(lessonSel, chosenLesson.value);
-          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 650);
+          scheduleNextCrawlTick(CRAWL_TIMING.afterLessonSelectWaitMs);
           return;
         }
 
         const next = Object.assign({}, crawl, {
           phase: "click_list",
+          phaseStartedAt: nowMs,
+          phaseDetail: `${target.shortClassName} için Listele hazırlanıyor…`,
           stepAttempts: 0,
-          lastStepAt: Date.now(),
+          lastStepAt: nowMs,
         });
         await saveCrawlState(next);
-        crawlStepInFlight = false;
-        crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 160);
+        renderDock();
+        scheduleNextCrawlTick(700);
         return;
       }
 
       // ADIM 3: Listele düğmesine bas (ASP.NET PostBack ile #dgListem güncellenir)
       if (crawl.phase === "click_list") {
+        if (!onTargetClass) {
+          const retry = Object.assign({}, crawl, {
+            phase: "select_class",
+            phaseStartedAt: nowMs,
+            phaseDetail: `${target.shortClassName} yeniden seçiliyor…`,
+            lastStepAt: nowMs,
+          });
+          await saveCrawlState(retry);
+          renderDock();
+          scheduleNextCrawlTick(800);
+          return;
+        }
+
+        const preSig = crawl.preActionSignature || Core.computeTableRosterSignature(document);
+        const preCls = crawl.preActionClassKey || curKey;
         const next = Object.assign({}, crawl, {
-          phase: "extract_current",
-          stepAttempts: 0,
-          lastStepAt: Date.now(),
+          phase: "verify_before_extract",
+          phaseStartedAt: nowMs,
+          phaseDetail: `${target.shortClassName} listeleniyor · Tablonun yüklenmesi bekleniyor…`,
+          preActionSignature: preSig,
+          preActionClassKey: preCls,
+          actionPageInstanceId: PAGE_INSTANCE_ID,
+          stepAttempts: Number(crawl.stepAttempts) || 0,
+          lastStepAt: nowMs,
         });
         await saveCrawlState(next);
         renderDock();
         if (listBtn) {
           listBtn.click();
-          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 950);
+          scheduleNextCrawlTick(CRAWL_TIMING.afterListClickInitialWaitMs);
         } else {
-          crawlStepInFlight = false;
-          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 200);
+          scheduleNextCrawlTick(CRAWL_TIMING.preExtractVerifyWaitMs);
         }
         return;
       }
 
-      // ADIM 4: Açılan sınıfın öğrenci listesini ve mevcut e-Okul not durumunu çek
+      // ADIM 4: Verinin eksiksiz geldiğini doğrula ve çekmeden önce 1.5 sn kontrollü bekle
+      if (crawl.phase === "verify_before_extract") {
+        const pageReloaded = Boolean(
+          crawl.actionPageInstanceId && crawl.actionPageInstanceId !== PAGE_INSTANCE_ID
+        );
+        const readiness = Core.evaluateCrawlExtractionReadiness(document, crawl, target, {
+          pageReloadedSinceAction: pageReloaded,
+        });
+
+        if (!readiness.ready) {
+          if (phaseElapsedMs < CRAWL_TIMING.maxWaitForPageReadyMs) {
+            // 10 sn geçtiyse ve tablo hâlâ boşsa Listele düğmesini 1 kez daha güvenle tetikle
+            if (
+              phaseElapsedMs >= CRAWL_TIMING.retryListAfterMs &&
+              readiness.reason === "table_empty" &&
+              (Number(crawl.stepAttempts) || 0) < 1 &&
+              listBtn
+            ) {
+              const retryList = Object.assign({}, crawl, {
+                phase: "click_list",
+                phaseStartedAt: nowMs,
+                phaseDetail: `⏳ Tablo gecikti · ${target.shortClassName} yeniden listeleniyor…`,
+                stepAttempts: (Number(crawl.stepAttempts) || 0) + 1,
+                lastStepAt: nowMs,
+              });
+              await saveCrawlState(retryList);
+              renderDock();
+              scheduleNextCrawlTick(800);
+              return;
+            }
+
+            const sec = Math.max(1, Math.round(phaseElapsedMs / 1000));
+            const waiting = Object.assign({}, crawl, {
+              lastStepAt: nowMs,
+              phaseDetail: `⏳ ${readiness.waitingMessage} (${sec} sn)`,
+            });
+            await saveCrawlState(waiting);
+            renderDock();
+            scheduleNextCrawlTick(CRAWL_TIMING.readyPollIntervalMs);
+            return;
+          }
+
+          const timedOutNext = Core.markAutoCrawlItemResult(crawl, idx, {
+            status: "skipped",
+            note: `Sayfa/tablo yükleme zaman aşımı: ${readiness.waitingMessage}`,
+          });
+          await saveCrawlState(timedOutNext);
+          renderDock();
+          if (timedOutNext.active) {
+            scheduleNextCrawlTick(CRAWL_TIMING.afterExtractNextClassMs);
+          }
+          return;
+        }
+
+        // Veri geldiği doğrulandı -> çekmeden önce 1.5 sn sakin doğrulama beklemesi yap!
+        const readyToExtract = Object.assign({}, crawl, {
+          phase: "extract_current",
+          phaseStartedAt: nowMs,
+          phaseDetail: `🔍 ${target.shortClassName} doğrulandı (${readiness.studentRowCount} öğr.) · 1.5 sn kontrol sonrası çekiliyor…`,
+          lastStepAt: nowMs,
+        });
+        await saveCrawlState(readyToExtract);
+        renderDock();
+        scheduleNextCrawlTick(CRAWL_TIMING.preExtractVerifyWaitMs);
+        return;
+      }
+
+      // ADIM 5: Son kez doğrula, veriyi eksiksiz çek ve 1.1 sn sonra sonraki sınıfa geç
       if (crawl.phase === "extract_current") {
+        const pageReloaded = Boolean(
+          crawl.actionPageInstanceId && crawl.actionPageInstanceId !== PAGE_INSTANCE_ID
+        );
+        const finalCheck = Core.evaluateCrawlExtractionReadiness(document, crawl, target, {
+          pageReloadedSinceAction: pageReloaded,
+        });
+        if (!finalCheck.ready) {
+          const backToVerify = Object.assign({}, crawl, {
+            phase: "verify_before_extract",
+            phaseDetail: `⏳ ${finalCheck.waitingMessage}`,
+            lastStepAt: nowMs,
+          });
+          await saveCrawlState(backToVerify);
+          renderDock();
+          scheduleNextCrawlTick(CRAWL_TIMING.readyPollIntervalMs);
+          return;
+        }
+
         const res = await pullAndStoreCurrentClassRoster({
           autoTriggered: true,
           fromCrawl: true,
@@ -4626,19 +5009,10 @@
                 ? `+${res.diff.newCount} yeni, -${res.diff.missingPreservedCount} çıkan`
                 : "Güncellendi",
           });
-        } else {
-          const attempts = (Number(crawl.stepAttempts) || 0) + 1;
-          if (attempts < 2 && listBtn) {
-            const retry = Object.assign({}, crawl, {
-              phase: "click_list",
-              stepAttempts: attempts,
-              lastStepAt: Date.now(),
-            });
-            await saveCrawlState(retry);
-            crawlStepInFlight = false;
-            crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 550);
-            return;
+          if (next.active) {
+            next.phaseDetail = `✓ ${res.record.className} çekildi (${res.record.studentCount} öğr.) · 1 sn sonra sonraki sınıfa geçiliyor…`;
           }
+        } else {
           next = Core.markAutoCrawlItemResult(crawl, idx, {
             status: "skipped",
             note: (res && res.error) || "Öğrenci tablosu (#dgListem) boş.",
@@ -4649,13 +5023,12 @@
         if (!next.active) {
           uiState.open = true;
           uiState.tab = "progress";
-          uiState.notice = `✓ Otomatik tarama tamamlandı: ${next.completedCount}/${next.queue.length} sınıf listesi ve not durumları güncellendi${next.changedCount > 0 ? ` (${next.changedCount} sınıfta öğrenci değişikliği var)` : ""}.`;
+          uiState.notice = `✓ Otomatik tarama tamamlandı: ${next.completedCount}/${next.queue.length} sınıf listesi ve not durumları kontrollü biçimde güncellendi${next.changedCount > 0 ? ` (${next.changedCount} sınıfta öğrenci değişikliği var)` : ""}.`;
           uiState.noticeTone = next.changedCount > 0 ? "warn" : "ok";
         }
         renderDock();
         if (next.active) {
-          crawlStepInFlight = false;
-          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 380);
+          scheduleNextCrawlTick(CRAWL_TIMING.afterExtractNextClassMs);
         }
       }
     } finally {
@@ -5221,10 +5594,8 @@
         uiState.open = true;
         uiState.tab = "progress";
         renderDock();
-        clearCrawlStepTimer();
-        crawlStepTimerId = setTimeout(() => {
-          void runAutoCrawlStep();
-        }, 420);
+        // Yeni yüklenen e-Okul sayfasının tamamen oturması (readyState === "complete" + 1.2 sn) beklenir!
+        scheduleCrawlResumeWhenWindowReady(CRAWL_TIMING.pageSettleWaitMs);
         return;
       }
     } else if (data.hoAutoCrawlState) {
@@ -5691,6 +6062,7 @@
              Şu an: <strong>${escapeHtml((crawlCurItem && crawlCurItem.shortClassName) || "…")}</strong> ·
              Ana Branş: <strong>${escapeHtml(crawl.preferredLessonName || "İlk Ders")}</strong>
            </div>
+           ${crawl.phaseDetail ? `<div style="font-size:10.5px;margin-top:2px;font-weight:700">${escapeHtml(crawl.phaseDetail)}</div>` : ""}
            <div class="crawl-bar-track"><div class="crawl-bar-fill" style="width:${crawlPct}%"></div></div>
          </div>`
       : "";

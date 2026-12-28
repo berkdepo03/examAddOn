@@ -513,6 +513,7 @@
             <button type="button" id="btn-stop-crawl-banner" class="btn btn-danger" style="flex:0 0 auto;padding:3px 8px;font-size:10.5px">⏹ Durdur</button>
           </div>
           <div style="font-size:11px;margin-top:3px">Şu an: <strong>${escapeHtml((crawlCur && crawlCur.shortClassName) || "…")}</strong> · Ana Branş: <strong>${escapeHtml(crawl.preferredLessonName || "İlk Ders")}</strong></div>
+          ${crawl.phaseDetail ? `<div style="font-size:10.5px;margin-top:2px;font-weight:700">${escapeHtml(crawl.phaseDetail)}</div>` : ""}
           <div class="crawl-bar-track"><div class="crawl-bar-fill" style="width:${crawlPct}%"></div></div>
         `;
         const sb = $("btn-stop-crawl-banner");

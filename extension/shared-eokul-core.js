@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.6.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.6.1
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -14,7 +14,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.6.0";
+  const EXTENSION_VERSION = "1.6.1";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -1401,6 +1401,181 @@
 
   const AUTO_CRAWL_STALE_MS = 15 * 60 * 1000;
 
+  /**
+   * Kontrollü ve yavaş e-Okul sunucularına dayanıklı otomatik veri çekim bekleme süreleri (ms).
+   * - Sayfa tamamen yüklenmeden ve ASP.NET PostBack/UpdatePanel tamamlanmadan asla veri çekilmez.
+   * - Veri geldiği doğrulandıktan sonra çekimden önce 1.5 sn ek doğrulama beklemesi,
+   *   çekim sonrasında sonraki sınıfa geçmeden önce 1.1 sn sakin bekleme uygulanır.
+   */
+  const AUTO_CRAWL_TIMING = Object.freeze({
+    pageSettleWaitMs: 1200,
+    afterClassSelectWaitMs: 1400,
+    afterLessonSelectWaitMs: 1000,
+    afterListClickInitialWaitMs: 1400,
+    preExtractVerifyWaitMs: 1500,
+    afterExtractNextClassMs: 1100,
+    readyPollIntervalMs: 650,
+    retryListAfterMs: 10000,
+    maxWaitForPageReadyMs: 20000,
+  });
+
+  /**
+   * #dgListem öğrenci tablosunun deterministik parmak izini çıkarır.
+   * Aynı sayfada (UpdatePanel / yavaş yenileme) önceki sınıfın bayat satırlarının
+   * yeni seçilen sınıf adına yanlışlıkla çekilmesini engellemek için kullanılır.
+   */
+  function computeTableRosterSignature(doc) {
+    const table = findGradeTable(doc);
+    if (!table) return "";
+    const rows = getDirectTableRows(table);
+    if (rows.length < 2) return "";
+    const headerInfo = inspectHeaderColumns(rows[0]);
+    const { noColIdx, nameColIdx } = headerInfo;
+    const keys = [];
+    for (let i = 1; i < rows.length; i++) {
+      const cells = getDirectRowCells(rows[i]);
+      if (cells.length < 2) continue;
+      const noTxt = normalizeNo(readCleanCellText(cells[noColIdx]));
+      const nameTxt = asciiFoldTr(readCleanCellText(cells[nameColIdx]));
+      if (noTxt && nameTxt) {
+        keys.push(`${noTxt}:${nameTxt.slice(0, 12)}`);
+      }
+    }
+    if (keys.length === 0) return "";
+    const sample =
+      keys.length <= 6
+        ? keys.join("|")
+        : [
+            keys[0],
+            keys[1],
+            keys[Math.floor(keys.length / 2)],
+            keys[keys.length - 2],
+            keys[keys.length - 1],
+          ].join("|");
+    return `${keys.length}#${sample}`;
+  }
+
+  /**
+   * Sayfanın veya ASP.NET WebForms UpdatePanel'in hâlâ yüklenme / sunucu bekleme
+   * durumunda olup olmadığını denetler.
+   */
+  function isPageBusyLoading(doc) {
+    if (!doc) return true;
+    if (typeof doc.readyState === "string" && doc.readyState !== "complete") {
+      return true;
+    }
+    try {
+      const win = doc.defaultView || (typeof window !== "undefined" ? window : null);
+      const prm =
+        win &&
+        win.Sys &&
+        win.Sys.WebForms &&
+        win.Sys.WebForms.PageRequestManager &&
+        typeof win.Sys.WebForms.PageRequestManager.getInstance === "function"
+          ? win.Sys.WebForms.PageRequestManager.getInstance()
+          : null;
+      if (prm && typeof prm.get_isInAsyncPostBack === "function" && prm.get_isInAsyncPostBack()) {
+        return true;
+      }
+    } catch {}
+    try {
+      if (typeof doc.querySelectorAll === "function") {
+        const busyEls = doc.querySelectorAll(
+          "[id*='UpdateProgress'], [id*='updProgress'], .loading, .progress-overlay"
+        );
+        for (const el of Array.from(busyEls || [])) {
+          if (!el || !el.style) continue;
+          const disp = String(el.style.display || "").toLowerCase();
+          const vis = String(el.style.visibility || "").toLowerCase();
+          if (disp === "block" || disp === "flex" || (disp !== "none" && vis === "visible")) {
+            return true;
+          }
+        }
+      }
+    } catch {}
+    return false;
+  }
+
+  /**
+   * Veri çekiminden önce sayfanın tamamen yüklendiğini, hedef sınıfın seçili olduğunu
+   * ve tablonun önceki sınıftan kalan bayat veri olmadığını doğrular.
+   */
+  function evaluateCrawlExtractionReadiness(doc, crawlState, target, options) {
+    const opts = Object.assign({ pageReloadedSinceAction: false }, options || {});
+    if (isPageBusyLoading(doc)) {
+      return {
+        ready: false,
+        reason: "page_loading",
+        waitingMessage: "Sayfa ve e-Okul verisi hâlâ yükleniyor, bekleniyor…",
+        tableSignature: "",
+        studentRowCount: 0,
+      };
+    }
+
+    const info = detectEokulPage(doc);
+    const classSel = doc && doc.getElementById("ddlSinifiSubesi");
+    const targetVal = target && target.value ? String(target.value) : "";
+    const targetKey = target && target.canonicalKey ? String(target.canonicalKey) : "";
+    const curVal = classSel ? String(classSel.value || "") : info.selectedClassValue || "";
+    const curKey = (info.classMeta && info.classMeta.canonicalKey) || "";
+
+    const matchesTargetClass =
+      (!targetVal && !targetKey) ||
+      (targetVal && curVal === targetVal) ||
+      (targetKey && curKey === targetKey);
+
+    if (!matchesTargetClass) {
+      return {
+        ready: false,
+        reason: "class_not_ready",
+        waitingMessage: `${(target && target.shortClassName) || "Hedef sınıf"} seçiminin sayfaya yansıması bekleniyor…`,
+        tableSignature: "",
+        studentRowCount: info.studentRowCount || 0,
+      };
+    }
+
+    if (!info.hasTable || info.studentRowCount === 0) {
+      return {
+        ready: false,
+        reason: "table_empty",
+        waitingMessage: `${(target && target.shortClassName) || "Sınıf"} öğrenci tablosunun yüklenmesi bekleniyor…`,
+        tableSignature: "",
+        studentRowCount: 0,
+      };
+    }
+
+    const tableSig = computeTableRosterSignature(doc);
+    const preSig = crawlState && crawlState.preActionSignature ? String(crawlState.preActionSignature) : "";
+    const preClassKey = crawlState && crawlState.preActionClassKey ? String(crawlState.preActionClassKey) : "";
+    const switchedFromDifferentClass = Boolean(
+      preClassKey && targetKey && preClassKey !== targetKey
+    );
+
+    if (
+      !opts.pageReloadedSinceAction &&
+      switchedFromDifferentClass &&
+      preSig &&
+      tableSig &&
+      tableSig === preSig
+    ) {
+      return {
+        ready: false,
+        reason: "stale_previous_table",
+        waitingMessage: "Önceki sınıfın tablosu yenileniyor; yeni sınıf listesinin gelmesi bekleniyor…",
+        tableSignature: tableSig,
+        studentRowCount: info.studentRowCount,
+      };
+    }
+
+    return {
+      ready: true,
+      reason: "ready",
+      waitingMessage: `${(target && target.shortClassName) || "Sınıf"} listesi doğrulandı (${info.studentRowCount} öğr.).`,
+      tableSignature: tableSig,
+      studentRowCount: info.studentRowCount,
+    };
+  }
+
   function createAutoCrawlState(params) {
     const p = params || {};
     const rawClasses = Array.isArray(p.classes) ? p.classes : [];
@@ -1431,12 +1606,17 @@
       finishedAt: "",
       finishedDateTimeTr: "",
       lastStepAt: now.getTime(),
+      phaseStartedAt: now.getTime(),
+      phaseDetail: "Başlatılıyor…",
+      preActionSignature: "",
+      preActionClassKey: "",
+      actionPageInstanceId: "",
       preferredLessonName: String(p.preferredLessonName || "").trim(),
       startClassValue: String(p.startClassValue || ""),
       startClassKey: String(p.startClassKey || ""),
       queue,
       currentIndex: 0,
-      phase: "select_class", // "select_class" | "select_lesson_and_list" | "click_list" | "extract_current"
+      phase: "select_class", // "select_class" | "select_lesson_and_list" | "click_list" | "verify_before_extract" | "extract_current"
       stepAttempts: 0,
       completedCount: 0,
       skippedCount: 0,
@@ -1476,16 +1656,22 @@
     next.changedCount = next.queue.filter((q) => q.status === "done" && q.hasChanges).length;
     next.currentIndex = index + 1;
     next.stepAttempts = 0;
+    next.preActionSignature = "";
+    next.preActionClassKey = "";
+    next.actionPageInstanceId = "";
     next.lastStepAt = Date.now();
+    next.phaseStartedAt = Date.now();
 
     if (next.currentIndex >= next.queue.length) {
       const doneNow = new Date();
       next.active = false;
       next.phase = "finished";
+      next.phaseDetail = "Tüm sınıflar tamamlandı ✓";
       next.finishedAt = doneNow.toISOString();
       next.finishedDateTimeTr = formatDateTimeTr(doneNow);
     } else {
       next.phase = "select_class";
+      next.phaseDetail = "Sonraki sınıfa geçiliyor…";
     }
     return next;
   }
@@ -3711,6 +3897,10 @@
     isValidEnteredEokulScoreValue,
     summarizeSlotProgressFromStudents,
     inspectClassGradeProgressFromPage,
+    AUTO_CRAWL_TIMING,
+    computeTableRosterSignature,
+    isPageBusyLoading,
+    evaluateCrawlExtractionReadiness,
     createAutoCrawlState,
     isAutoCrawlStateStale,
     markAutoCrawlItemResult,
