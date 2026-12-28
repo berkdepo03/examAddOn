@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.2.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.2.1
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0) ile
@@ -13,7 +13,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.2.0";
+  const EXTENSION_VERSION = "1.2.1";
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
   const BRIDGE_PROTOCOL_VERSION = "1.1.0";

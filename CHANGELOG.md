@@ -2,6 +2,10 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.2.1] - 2026-12-28
+### Geliştirme Anayasası ve Otomatik Git Yayın Kuralı
+- Bağımsız eklenti deposu için `AGENTS.md` eklendi: kontrast standardı, gerçek öğrenci verisi yasağı, versiyonlu JSON sözleşme takibi, sıfır-hata doğrulama (`npm run verify && npm run build`) ve otomatik `git commit` + `vX.Y.Z` tag + `git push origin main --tags` kuralları tanımlandı.
+
 ## [1.2.0] - 2026-12-28
 ### Bağımsız Proje Ayrımı ve Versiyonlu JSON Sözleşmesi
 - **Tam Ayrım:** Tarayıcı eklentisi ana web sitesi deposundan tamamen çıkarılarak kendi bağımsız GitHub deposuna (`berkdepo03/examAddOn`) taşındı.

@@ -1,6 +1,6 @@
 # examAddOn — Hızlı Oku ↔ e-Okul Bağımsız Tarayıcı Eklentisi
 
-**Sürüm:** `v1.2.0` · **Manifest:** V3 (Chrome / Edge / Firefox) · **Çalışma Modeli:** %100 Yerel (Harici Sunucu Yok)
+**Sürüm:** `v1.2.1` · **Manifest:** V3 (Chrome / Edge / Firefox) · **Çalışma Modeli:** %100 Yerel (Harici Sunucu Yok)
 
 `examAddOn`, ana web uygulamasından ([Hızlı Oku / ExamAndRead](https://github.com/berkdepo03/ExamAndRead)) **tamamen bağımsız** olarak geliştirilen ve sürümlenen tarayıcı eklentisidir. İki proje birbirine **versiyonlu JSON veri sözleşmeleri** üzerinden bağlanır; böylece iki taraf farklı zamanlarda güncellense bile uyumsuzluk kaynaklı hatalar anında ve açıkça tespit edilir.
 
@@ -10,7 +10,7 @@
 
 | Bileşen / Sözleşme | Kimlik (`format` / kanal) | Geçerli Sürüm | Desteklenen Aralık |
 | :--- | :--- | :---: | :---: |
-| **Tarayıcı Eklentisi** | `examAddOn` (`extension/manifest.json`) | `v1.2.0` | — |
+| **Tarayıcı Eklentisi** | `examAddOn` (`extension/manifest.json`) | `v1.2.1` | — |
 | **Puan Paketi (Hızlı Oku → Eklenti)** | `hizli-oku.eokul.score-packet` | `v1.1.0` | `v1.0.0 – v1.1.0` (`v1.x`) |
 | **Öğrenci Listesi Paketi (Eklenti → Hızlı Oku)** | `hizli-oku.eokul.roster-bundle` | `v1.0.0` | `v1.0.0` (`v1.x`) |
 | **Canlı Sekme Köprüsü** | `HIZLI_OKU_EOKUL_BRIDGE_V1` | `v1.1.0` | `v1.x` |
@@ -53,7 +53,7 @@ examAddOn/
 ## Kurulum
 
 ### Google Chrome / Microsoft Edge
-1. Bu depoyu klonlayın veya `npm run build` ile oluşturulan `dist/examAddOn-v1.2.0.zip` dosyasını bir klasöre çıkarın.
+1. Bu depoyu klonlayın veya `npm run build` ile oluşturulan `dist/examAddOn-v1.2.1.zip` dosyasını bir klasöre çıkarın.
 2. `chrome://extensions` (Edge: `edge://extensions`) adresini açın.
 3. Sağ üstten **Geliştirici modu** anahtarını açın.
 4. **Paketlenmemiş öğe yükle** butonuna tıklayıp `extension/` klasörünü (içinde `manifest.json` bulunan klasör) seçin.
@@ -78,7 +78,7 @@ npm run build
 ```
 
 Üretilen dosyalar (`dist/`):
-- `dist/examAddOn-v1.2.0.zip` — Kuruluma hazır Manifest V3 eklenti paketi
+- `dist/examAddOn-v1.2.1.zip` — Kuruluma hazır Manifest V3 eklenti paketi
 - `dist/hizli-oku-eokul-eklenti-test.html` — Kurulumsuz çevrimdışı test laboratuvarı, gerçek e-Okul HTML yükleyici, Bookmarklet ve offline ZIP üreticisi
 
 ---
