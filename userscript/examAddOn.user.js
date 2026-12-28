@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
 // @namespace    https://github.com/berkdepo03/examAddOn
-// @version      1.5.2
+// @version      1.6.0
 // @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v1.0.0–v1.1.0) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
 // @author       berkdepo03
 // @homepageURL  https://github.com/berkdepo03/examAddOn
@@ -24,7 +24,7 @@
 /*
  * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
  * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
- * Sürüm: examAddOn v1.5.2 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
+ * Sürüm: examAddOn v1.6.0 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
  */
 (function bootstrapExamAddOnUserscript() {
   "use strict";
@@ -34,6 +34,8 @@
     "hoScorePacket",
     "hoScorePacketsBySlot",
     "hoPulledRostersByClass",
+    "hoClassProgressByClass",
+    "hoAutoCrawlState",
     "hoLastPulledRoster",
     "hoPendingRosterPush",
     "hoSiteRostersByClass",
@@ -182,7 +184,7 @@
 
   // 1. Çekirdek Motor (shared-eokul-core.js)
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.5.2
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.6.0
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -197,7 +199,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.5.2";
+  const EXTENSION_VERSION = "1.6.0";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -1281,6 +1283,590 @@
     return String(cellEl.textContent || "").replace(/\s+/g, " ").trim();
   }
 
+  function isPlaceholderOption(value, label) {
+    const val = String(value == null ? "" : value).trim();
+    const txt = String(label == null ? "" : label)
+      .replace(/\s+/g, " ")
+      .trim();
+    if (!txt) return true;
+    if (val === "" || val === "-1" || val === "0") {
+      const folded = asciiFoldTr(txt);
+      if (
+        !folded ||
+        folded.includes("seciniz") ||
+        folded.includes("tumu") ||
+        folded.includes("hepsi") ||
+        /^-+$/.test(txt)
+      ) {
+        return true;
+      }
+      if (val === "-1" || val === "") return true;
+    }
+    const folded = asciiFoldTr(txt);
+    if (
+      folded === "seciniz" ||
+      folded.startsWith("seciniz ") ||
+      folded === "tumu" ||
+      folded === "sinif seciniz" ||
+      folded === "ders seciniz" ||
+      folded === "sube seciniz"
+    ) {
+      return true;
+    }
+    return false;
+  }
+
+  function getRealClassOptions(doc) {
+    const classSel = doc && doc.getElementById("ddlSinifiSubesi");
+    if (!classSel || !classSel.options) return [];
+    const seen = new Set();
+    const out = [];
+    for (const opt of Array.from(classSel.options)) {
+      const rawText = String(opt.textContent || "").replace(/\s+/g, " ").trim();
+      const val = String(opt.value == null ? "" : opt.value).trim();
+      if (isPlaceholderOption(val, rawText)) continue;
+      const parsed = parseEokulClassLabel(rawText);
+      const dedupeKey = parsed.canonicalKey || val;
+      if (!parsed.rawLabel || seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+      out.push(
+        Object.assign({ value: val }, parsed, {
+          shortClassName: parsed.shortClassName || parsed.rawLabel,
+          canonicalKey: parsed.canonicalKey || asciiFoldTr(parsed.rawLabel).replace(/\s+/g, "-"),
+        })
+      );
+    }
+    return out;
+  }
+
+  function getRealLessonOptions(doc) {
+    const lessonSel = doc && doc.getElementById("ddlDersler");
+    if (!lessonSel || !lessonSel.options) return [];
+    const seen = new Set();
+    const out = [];
+    for (const opt of Array.from(lessonSel.options)) {
+      const label = String(opt.textContent || "").replace(/\s+/g, " ").trim();
+      const val = String(opt.value == null ? "" : opt.value).trim();
+      if (isPlaceholderOption(val, label)) continue;
+      const key = val || asciiFoldTr(label);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        value: val,
+        label,
+        foldedLabel: asciiFoldTr(label),
+      });
+    }
+    return out;
+  }
+
+  /**
+   * Otomatik sınıf listesi gezgini için ilgili sınıftaki ana branş/ders seçeneğini belirler.
+   * Öncelik: (1) Tercih edilen ana branşla birebir eşleşme, (2) 4+ harfli ortak anahtar kelime,
+   * (3) İlk geçerli ders (sınıf öğrenci listesi dersten bağımsız olarak aynıdır).
+   */
+  function pickMainLessonOption(lessonOptions, preferredLessonName) {
+    const list = Array.isArray(lessonOptions) ? lessonOptions : [];
+    if (list.length === 0) return null;
+    const prefFold = asciiFoldTr(preferredLessonName || "");
+    if (!prefFold) return list[0];
+
+    const exact = list.find((l) => (l.foldedLabel || asciiFoldTr(l.label)) === prefFold);
+    if (exact) return exact;
+
+    const contains = list.find((l) => {
+      const f = l.foldedLabel || asciiFoldTr(l.label);
+      return f && (f.includes(prefFold) || prefFold.includes(f));
+    });
+    if (contains) return contains;
+
+    const prefTokens = prefFold.split(" ").filter((t) => t.length >= 4);
+    if (prefTokens.length > 0) {
+      let best = null;
+      let bestHits = 0;
+      for (const l of list) {
+        const f = l.foldedLabel || asciiFoldTr(l.label);
+        const lTokens = f.split(" ").filter((t) => t.length >= 4);
+        let hits = 0;
+        for (const pt of prefTokens) {
+          if (lTokens.some((lt) => lt === pt || lt.startsWith(pt) || pt.startsWith(lt))) {
+            hits++;
+          }
+        }
+        if (hits > bestHits) {
+          bestHits = hits;
+          best = l;
+        }
+      }
+      if (best && bestHits > 0) return best;
+    }
+
+    return list[0];
+  }
+
+  function isValidEnteredEokulScoreValue(rawVal) {
+    const clean = String(rawVal == null ? "" : rawVal).trim().toUpperCase();
+    if (!clean || clean === "-" || clean === "—") return false;
+    if (clean === "G") return true;
+    const num = Number(clean.replace(",", "."));
+    return Number.isFinite(num) && num >= 0 && num <= 100;
+  }
+
+  /**
+   * Bir sınıfın öğrenci satırlarındaki mevcut e-Okul notlarını analiz ederek
+   * e-Okul şablonuna uygun (1. Yazılı, 2. Yazılı, Sınıf Etkinliği, Proje) onay/ilerleme özetini çıkarır.
+   */
+  function summarizeSlotProgressFromStudents(students, options) {
+    const opts = Object.assign(
+      { exclude6000Plus: true, transferredSlots: null },
+      options || {}
+    );
+    const list = Array.isArray(students) ? students : [];
+    const transferredSet = new Set(
+      Array.isArray(opts.transferredSlots) ? opts.transferredSlots : []
+    );
+
+    let eligibleCount = 0;
+    let excluded6000Count = 0;
+    const eligibleStudents = [];
+    for (const st of list) {
+      const no = normalizeNo(st.schoolNumber || st.studentNumber || st.no);
+      if (opts.exclude6000Plus && isStudentNumber6000Plus(no)) {
+        excluded6000Count++;
+        continue;
+      }
+      eligibleCount++;
+      eligibleStudents.push(st);
+    }
+
+    const bySlot = {};
+    for (const def of SLOT_DEFINITIONS) {
+      let filledCount = 0;
+      let absentGCount = 0;
+      for (const st of eligibleStudents) {
+        const val = st && st.existingScores ? st.existingScores[def.key] : "";
+        if (isValidEnteredEokulScoreValue(val)) {
+          filledCount++;
+          if (String(val).trim().toUpperCase() === "G") absentGCount++;
+        }
+      }
+      const status =
+        eligibleCount > 0 && filledCount >= eligibleCount
+          ? "complete"
+          : filledCount > 0
+            ? "partial"
+            : "empty";
+      bySlot[def.key] = {
+        key: def.key,
+        label: def.label,
+        filledCount,
+        absentGCount,
+        eligibleCount,
+        status,
+        transferredInSession: transferredSet.has(def.key),
+      };
+    }
+
+    function summarizeGroup(slotKeys, shortPrefix) {
+      const slots = slotKeys.map((k) => bySlot[k]).filter(Boolean);
+      const completeSlots = slots.filter((s) => s.status === "complete");
+      const activeSlots = slots.filter((s) => s.filledCount > 0);
+      const anyTransferred = slots.some((s) => s.transferredInSession);
+
+      if (slots.length === 1) {
+        const one = slots[0];
+        return {
+          status: one.status,
+          filledCount: one.filledCount,
+          eligibleCount: one.eligibleCount,
+          completedSlotCount: one.status === "complete" ? 1 : 0,
+          activeSlotCount: one.filledCount > 0 ? 1 : 0,
+          compactLabel:
+            one.status === "complete"
+              ? `✓ ${one.filledCount}/${one.eligibleCount}`
+              : one.status === "partial"
+                ? `◐ ${one.filledCount}/${one.eligibleCount}`
+                : "—",
+          detailText:
+            one.filledCount > 0
+              ? `${one.label}: ${one.filledCount}/${one.eligibleCount} öğrenci girildi${one.absentGCount > 0 ? ` (${one.absentGCount} G)` : ""}${anyTransferred ? " · (Kaydet onayı bekleniyor)" : ""}`
+              : `${one.label}: henüz giriş yok`,
+          transferredInSession: anyTransferred,
+        };
+      }
+
+      const doneLabels = completeSlots.map((s) => {
+        const m = s.key.match(/(\d+)$/);
+        return m ? `${m[1]}.${shortPrefix}` : s.label;
+      });
+      const partialSlot = slots.find((s) => s.status === "partial") || null;
+
+      let status = "empty";
+      let compactLabel = "—";
+      if (completeSlots.length > 0 && !partialSlot) {
+        status = "complete";
+        compactLabel =
+          completeSlots.length === 1
+            ? `✓ ${doneLabels[0]}`
+            : `✓ ${completeSlots.length}×`;
+      } else if (completeSlots.length > 0 && partialSlot) {
+        status = "partial";
+        compactLabel = `✓${completeSlots.length} ◐`;
+      } else if (partialSlot) {
+        status = "partial";
+        compactLabel = `◐ ${partialSlot.filledCount}/${partialSlot.eligibleCount}`;
+      }
+
+      const detailLines = slots
+        .filter((s) => s.filledCount > 0)
+        .map(
+          (s) =>
+            `${s.label}: ${s.filledCount}/${s.eligibleCount}${s.status === "complete" ? " ✓" : ""}`
+        );
+
+      return {
+        status,
+        filledCount: activeSlots.reduce((sum, s) => sum + s.filledCount, 0),
+        eligibleCount,
+        completedSlotCount: completeSlots.length,
+        activeSlotCount: activeSlots.length,
+        compactLabel,
+        detailText:
+          detailLines.length > 0
+            ? detailLines.join(" | ") +
+              (anyTransferred ? " · (Kaydet onayı bekleniyor)" : "")
+            : "Henüz giriş yok",
+        transferredInSession: anyTransferred,
+      };
+    }
+
+    const yazili1 = summarizeGroup(["yazili_1"], "Y");
+    const yazili2 = summarizeGroup(["yazili_2"], "Y");
+    const yazili3 = summarizeGroup(["yazili_3"], "Y");
+    const etkinlik = summarizeGroup(["perf_1", "perf_2", "perf_3"], "Et");
+    const proje = summarizeGroup(["proje_1", "proje_2"], "Prj");
+
+    return {
+      totalStudents: list.length,
+      eligibleCount,
+      excluded6000Count,
+      exclude6000Plus: Boolean(opts.exclude6000Plus),
+      bySlot,
+      groups: {
+        yazili1,
+        yazili2,
+        yazili3,
+        etkinlik,
+        proje,
+      },
+    };
+  }
+
+  function inspectClassGradeProgressFromPage(doc, options) {
+    const extracted = extractRosterFromPage(doc);
+    if (!extracted.ok) return extracted;
+    const classKey =
+      extracted.canonicalClassKey ||
+      asciiFoldTr(extracted.className).replace(/\s+/g, "-") ||
+      "sinif";
+    const slotProgress = summarizeSlotProgressFromStudents(extracted.students, options);
+    const now = new Date();
+    return {
+      ok: true,
+      classKey,
+      className: extracted.className,
+      eokulClassLabel: extracted.eokulClassLabel,
+      lessonName: extracted.lessonName,
+      studentCount: extracted.studentCount,
+      updatedAt: now.toISOString(),
+      updatedDateTimeTr: formatDateTimeTr(now),
+      slotProgress,
+    };
+  }
+
+  const AUTO_CRAWL_STALE_MS = 15 * 60 * 1000;
+
+  function createAutoCrawlState(params) {
+    const p = params || {};
+    const rawClasses = Array.isArray(p.classes) ? p.classes : [];
+    const now = new Date();
+    const queue = rawClasses.map((c) => ({
+      value: String(c.value == null ? "" : c.value),
+      rawLabel: String(c.rawLabel || c.shortClassName || ""),
+      shortClassName: String(c.shortClassName || c.rawLabel || ""),
+      canonicalKey: String(
+        c.canonicalKey || asciiFoldTr(c.shortClassName || c.rawLabel || "").replace(/\s+/g, "-")
+      ),
+      status: "pending", // "pending" | "done" | "skipped" | "error"
+      studentCount: 0,
+      hasChanges: false,
+      newCount: 0,
+      missingPreservedCount: 0,
+      extractedDateTimeTr: "",
+      lessonName: "",
+      note: "",
+    }));
+
+    return {
+      active: queue.length > 0,
+      stoppedByUser: false,
+      runId: `crawl-${now.getTime()}`,
+      startedAt: now.toISOString(),
+      startedDateTimeTr: formatDateTimeTr(now),
+      finishedAt: "",
+      finishedDateTimeTr: "",
+      lastStepAt: now.getTime(),
+      preferredLessonName: String(p.preferredLessonName || "").trim(),
+      startClassValue: String(p.startClassValue || ""),
+      startClassKey: String(p.startClassKey || ""),
+      queue,
+      currentIndex: 0,
+      phase: "select_class", // "select_class" | "select_lesson_and_list" | "click_list" | "extract_current"
+      stepAttempts: 0,
+      completedCount: 0,
+      skippedCount: 0,
+      errorCount: 0,
+      changedCount: 0,
+    };
+  }
+
+  function isAutoCrawlStateStale(crawlState, nowMs) {
+    if (!crawlState || !crawlState.active) return false;
+    const ref = Number(crawlState.lastStepAt) || Date.parse(crawlState.startedAt || "") || 0;
+    const cur = typeof nowMs === "number" ? nowMs : Date.now();
+    return ref > 0 && cur - ref > AUTO_CRAWL_STALE_MS;
+  }
+
+  function markAutoCrawlItemResult(crawlState, index, result) {
+    if (!crawlState || !Array.isArray(crawlState.queue)) return crawlState;
+    const next = JSON.parse(JSON.stringify(crawlState));
+    const item = next.queue[index];
+    if (!item) return next;
+
+    const r = result || {};
+    item.status = r.status || "done";
+    if (typeof r.studentCount === "number") item.studentCount = r.studentCount;
+    if (typeof r.hasChanges === "boolean") item.hasChanges = r.hasChanges;
+    if (typeof r.newCount === "number") item.newCount = r.newCount;
+    if (typeof r.missingPreservedCount === "number") {
+      item.missingPreservedCount = r.missingPreservedCount;
+    }
+    if (r.extractedDateTimeTr) item.extractedDateTimeTr = r.extractedDateTimeTr;
+    if (r.lessonName) item.lessonName = r.lessonName;
+    if (r.note !== undefined) item.note = String(r.note || "");
+
+    next.completedCount = next.queue.filter((q) => q.status === "done").length;
+    next.skippedCount = next.queue.filter((q) => q.status === "skipped").length;
+    next.errorCount = next.queue.filter((q) => q.status === "error").length;
+    next.changedCount = next.queue.filter((q) => q.status === "done" && q.hasChanges).length;
+    next.currentIndex = index + 1;
+    next.stepAttempts = 0;
+    next.lastStepAt = Date.now();
+
+    if (next.currentIndex >= next.queue.length) {
+      const doneNow = new Date();
+      next.active = false;
+      next.phase = "finished";
+      next.finishedAt = doneNow.toISOString();
+      next.finishedDateTimeTr = formatDateTimeTr(doneNow);
+    } else {
+      next.phase = "select_class";
+    }
+    return next;
+  }
+
+  /**
+   * Eklenti içindeki e-Okul şablonlu Sınıf & Not Girişi Durum Tablosu satırlarını üretir.
+   * Sütunlar: Sınıf | Liste Durumu | 1. Yazılı | 2. Yazılı | Sınıf Etkinliği | Proje
+   */
+  function buildClassProgressMatrixRows(params) {
+    const p = params || {};
+    const knownClasses = Array.isArray(p.knownClasses) ? p.knownClasses : [];
+    const pulledMap = p.pulledMap && typeof p.pulledMap === "object" ? p.pulledMap : {};
+    const progressMap = p.progressMap && typeof p.progressMap === "object" ? p.progressMap : {};
+    const crawlState = p.crawlState && typeof p.crawlState === "object" ? p.crawlState : null;
+    const activeClassKey = String(p.activeClassKey || "").trim();
+    const exclude6000Plus = p.exclude6000Plus !== false;
+
+    const byKey = new Map();
+    const addKeyMeta = (key, meta) => {
+      if (!key) return;
+      const prev = byKey.get(key) || {
+        classKey: key,
+        className: meta.className || key.toUpperCase(),
+        optionValue: meta.optionValue || "",
+        orderHint: byKey.size,
+      };
+      if (meta.className && (!prev.className || prev.className === key.toUpperCase())) {
+        prev.className = meta.className;
+      }
+      if (meta.optionValue && !prev.optionValue) {
+        prev.optionValue = meta.optionValue;
+      }
+      byKey.set(key, prev);
+    };
+
+    for (const cls of knownClasses) {
+      const k =
+        cls.canonicalKey ||
+        asciiFoldTr(cls.shortClassName || cls.rawLabel || "").replace(/\s+/g, "-");
+      addKeyMeta(k, {
+        className: cls.shortClassName || cls.rawLabel || k,
+        optionValue: cls.value || "",
+      });
+    }
+    if (crawlState && Array.isArray(crawlState.queue)) {
+      for (const q of crawlState.queue) {
+        addKeyMeta(q.canonicalKey, {
+          className: q.shortClassName || q.rawLabel || q.canonicalKey,
+          optionValue: q.value || "",
+        });
+      }
+    }
+    for (const [k, rec] of Object.entries(pulledMap)) {
+      if (!rec) continue;
+      addKeyMeta(k, { className: rec.className || k });
+    }
+    for (const [k, rec] of Object.entries(progressMap)) {
+      if (!rec) continue;
+      addKeyMeta(k, { className: rec.className || k });
+    }
+
+    const crawlByKey = new Map();
+    if (crawlState && Array.isArray(crawlState.queue)) {
+      crawlState.queue.forEach((q, idx) => {
+        crawlByKey.set(q.canonicalKey, Object.assign({ queueIndex: idx }, q));
+      });
+    }
+
+    const rows = [];
+    for (const [classKey, meta] of byKey.entries()) {
+      const pulled = pulledMap[classKey] || null;
+      const prog = progressMap[classKey] || null;
+      const crawlItem = crawlByKey.get(classKey) || null;
+      const isCrawlingNow = Boolean(
+        crawlState &&
+          crawlState.active &&
+          crawlItem &&
+          crawlItem.queueIndex === crawlState.currentIndex
+      );
+
+      let slotProgress = (prog && prog.slotProgress) || (pulled && pulled.slotProgress) || null;
+      if (!slotProgress && pulled && Array.isArray(pulled.students)) {
+        slotProgress = summarizeSlotProgressFromStudents(pulled.students, {
+          exclude6000Plus,
+        });
+      }
+
+      const emptyGroup = {
+        status: "empty",
+        filledCount: 0,
+        eligibleCount: 0,
+        completedSlotCount: 0,
+        activeSlotCount: 0,
+        compactLabel: "—",
+        detailText: "Henüz taranmadı",
+        transferredInSession: false,
+      };
+      const groups = (slotProgress && slotProgress.groups) || {
+        yazili1: emptyGroup,
+        yazili2: emptyGroup,
+        yazili3: emptyGroup,
+        etkinlik: emptyGroup,
+        proje: emptyGroup,
+      };
+
+      let rosterStatus = "pending"; // "crawling" | "updated" | "changed" | "skipped" | "error" | "pending"
+      let rosterLabel = "Bekliyor";
+      let rosterDetail = "Henüz liste çekilmedi.";
+      const diffSum = pulled && pulled.diffSummary ? pulled.diffSummary : null;
+      const dateStr =
+        (pulled && (pulled.extractedDateTimeTr || pulled.extractedDateTr)) ||
+        (prog && prog.updatedDateTimeTr) ||
+        "";
+
+      if (isCrawlingNow) {
+        rosterStatus = "crawling";
+        rosterLabel = "Taranıyor…";
+        rosterDetail = "Otomatik sınıf listesi çekiliyor.";
+      } else if (crawlItem && crawlItem.status === "skipped") {
+        rosterStatus = "skipped";
+        rosterLabel = "Atlandı";
+        rosterDetail = crawlItem.note || "Bu sınıfta listelenecek ders bulunamadı.";
+      } else if (crawlItem && crawlItem.status === "error") {
+        rosterStatus = "error";
+        rosterLabel = "Hata";
+        rosterDetail = crawlItem.note || "Liste okunamadı.";
+      } else if (pulled) {
+        const hasDiff = Boolean(pulled.hasChanges || (diffSum && diffSum.hasChanges));
+        if (hasDiff) {
+          rosterStatus = "changed";
+          const parts = [];
+          const newC = (diffSum && diffSum.newCount) || 0;
+          const missC = (diffSum && diffSum.missingPreservedCount) || 0;
+          if (newC > 0) parts.push(`+${newC}`);
+          if (missC > 0) parts.push(`-${missC}`);
+          rosterLabel = parts.length > 0 ? `✓ ${parts.join("/")}` : "✓ Değişti";
+          rosterDetail = `Güncellendi (${dateStr}) · +${newC} yeni, -${missC} çıkan (silinmedi)`;
+        } else {
+          rosterStatus = "updated";
+          rosterLabel = "✓ Güncel";
+          rosterDetail = `Liste güncel (${dateStr} · ${pulled.studentCount || 0} öğrenci)`;
+        }
+      }
+
+      rows.push({
+        classKey,
+        className: meta.className,
+        optionValue: meta.optionValue,
+        isCurrentPage: Boolean(activeClassKey && classKey === activeClassKey),
+        studentCount:
+          (pulled && pulled.studentCount) ||
+          (prog && prog.studentCount) ||
+          (crawlItem && crawlItem.studentCount) ||
+          0,
+        lessonName:
+          (prog && prog.lessonName) ||
+          (pulled && pulled.lessonName) ||
+          (crawlItem && crawlItem.lessonName) ||
+          "",
+        extractedDateTimeTr: dateStr,
+        rosterStatus,
+        rosterLabel,
+        rosterDetail,
+        yazili1: groups.yazili1,
+        yazili2: groups.yazili2,
+        yazili3: groups.yazili3,
+        etkinlik: groups.etkinlik,
+        proje: groups.proje,
+      });
+    }
+
+    rows.sort((a, b) =>
+      String(a.className || "").localeCompare(String(b.className || ""), "tr", {
+        numeric: true,
+      })
+    );
+
+    const summary = {
+      totalClasses: rows.length,
+      pulledClasses: rows.filter(
+        (r) => r.rosterStatus === "updated" || r.rosterStatus === "changed"
+      ).length,
+      changedClasses: rows.filter((r) => r.rosterStatus === "changed").length,
+      yazili1Done: rows.filter((r) => r.yazili1.status === "complete").length,
+      yazili1Any: rows.filter((r) => r.yazili1.status !== "empty").length,
+      yazili2Done: rows.filter((r) => r.yazili2.status === "complete").length,
+      yazili2Any: rows.filter((r) => r.yazili2.status !== "empty").length,
+      etkinlikDone: rows.filter((r) => r.etkinlik.status === "complete").length,
+      etkinlikAny: rows.filter((r) => r.etkinlik.status !== "empty").length,
+      projeDone: rows.filter((r) => r.proje.status === "complete").length,
+      projeAny: rows.filter((r) => r.proje.status !== "empty").length,
+    };
+
+    return { rows, summary };
+  }
+
   function detectEokulPage(doc) {
     const table = findGradeTable(doc);
     const classSel = doc && doc.getElementById("ddlSinifiSubesi");
@@ -1357,6 +1943,12 @@
             }))
             .filter((c) => c.rawLabel)
         : [];
+    const realClasses = getRealClassOptions(doc);
+    const availableLessons = getRealLessonOptions(doc);
+    const selectedClassValue =
+      classSel && classSel.tagName === "SELECT" ? String(classSel.value || "") : "";
+    const selectedLessonValue =
+      lessonSel && lessonSel.tagName === "SELECT" ? String(lessonSel.value || "") : "";
 
     return {
       isEokulLike,
@@ -1368,6 +1960,10 @@
       academicYear,
       pageLockNoticeText,
       availableClasses,
+      realClasses,
+      availableLessons,
+      selectedClassValue,
+      selectedLessonValue,
       headerInfo,
       slotStates,
       hasSaveToolbar: Boolean(saveCell),
@@ -1411,6 +2007,9 @@
     }
 
     const now = new Date();
+    const slotProgress = summarizeSlotProgressFromStudents(students, {
+      exclude6000Plus: true,
+    });
     return {
       ok: true,
       format: ROSTER_BUNDLE_CONTRACT.classRecordFormat,
@@ -1434,6 +2033,7 @@
       lessonName: info.lessonName || "",
       academicYear: info.academicYear || "",
       studentCount: students.length,
+      slotProgress,
       students,
     };
   }
@@ -3289,6 +3889,17 @@
     formatDateTr,
     formatTimeTr,
     formatDateTimeTr,
+    isPlaceholderOption,
+    getRealClassOptions,
+    getRealLessonOptions,
+    pickMainLessonOption,
+    isValidEnteredEokulScoreValue,
+    summarizeSlotProgressFromStudents,
+    inspectClassGradeProgressFromPage,
+    createAutoCrawlState,
+    isAutoCrawlStateStale,
+    markAutoCrawlItemResult,
+    buildClassProgressMatrixRows,
     detectEokulPage,
     extractRosterFromPage,
     summarizePacketClasses,
@@ -3579,12 +4190,11 @@
 })();
   } else if (isEokulOrFile) {
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.5.0
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.6.0
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
- * - Varsayılan olarak açık otomasyonlar (Ayarlar sekmesinden kapatılabilir):
- *   1) Otomatik tarihli & kayıpsız sınıf listesi çekme (`autoPullRoster: true`)
- *   2) Yüklü not paketini satır altında otomatik önizleme (`autoPreviewScores: true`; kutulara aktarım yalnızca tıklanınca yapılır!)
- * - 3 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · ⚙️ Ayarlar) + başlıkta ? (Kullanım Rehberi & Sürüm).
+ * - Otomatik çoklu sınıf gezgini (ASP.NET PostBack dayanıklı durum makinesi) ile sınıfları gezerek ana branş üzerinden
+ *   listeleri kayıpsız çeker ve e-Okul şablonuna uygun Durum Tablosunda (Liste · 1.Y · 2.Y · Etkinlik · Proje) onaylar.
+ * - 4 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · 📊 Durum · ⚙️ Ayarlar) + başlıkta ? (Kullanım Rehberi & Sürüm).
  */
 (function initEokulContentBridge() {
   "use strict";
@@ -3677,6 +4287,381 @@
 
   let hasRunAutoPullOnThisPage = false;
   let selfRosterWriteInFlight = false;
+  let crawlStepTimerId = null;
+  let crawlStepInFlight = false;
+
+  async function syncCurrentClassGradeProgress(extraTransferredSlots) {
+    const stored = await storageGet(["hoClassProgressByClass", "hoPulledRostersByClass"]);
+    const progressMap = Object.assign({}, stored.hoClassProgressByClass || {});
+    const pulledMap = Object.assign({}, stored.hoPulledRostersByClass || {});
+
+    const prevKey = (() => {
+      const inf = Core.detectEokulPage(document);
+      return (inf && inf.classMeta && inf.classMeta.canonicalKey) || "";
+    })();
+    const prevProg = prevKey ? progressMap[prevKey] || null : null;
+    const prevTransferred =
+      prevProg && prevProg.slotProgress && prevProg.slotProgress.bySlot
+        ? Object.keys(prevProg.slotProgress.bySlot).filter(
+            (k) => prevProg.slotProgress.bySlot[k] && prevProg.slotProgress.bySlot[k].transferredInSession
+          )
+        : [];
+    const mergedTransferred = Array.from(
+      new Set([
+        ...prevTransferred,
+        ...(Array.isArray(extraTransferredSlots) ? extraTransferredSlots : []),
+      ])
+    );
+
+    const prog = Core.inspectClassGradeProgressFromPage(document, {
+      exclude6000Plus: uiState.settings.exclude6000Plus,
+      transferredSlots: mergedTransferred,
+    });
+    if (!prog || !prog.ok) return prog;
+
+    progressMap[prog.classKey] = prog;
+    uiState.progressMap = progressMap;
+    const patch = { hoClassProgressByClass: progressMap };
+    if (pulledMap[prog.classKey]) {
+      pulledMap[prog.classKey] = Object.assign({}, pulledMap[prog.classKey], {
+        slotProgress: prog.slotProgress,
+      });
+      uiState.pulledMap = pulledMap;
+      patch.hoPulledRostersByClass = pulledMap;
+    }
+    selfRosterWriteInFlight = true;
+    try {
+      await storageSet(patch);
+    } finally {
+      setTimeout(() => {
+        selfRosterWriteInFlight = false;
+      }, 250);
+    }
+    return prog;
+  }
+
+  function clearCrawlStepTimer() {
+    if (crawlStepTimerId) {
+      clearTimeout(crawlStepTimerId);
+      crawlStepTimerId = null;
+    }
+  }
+
+  async function saveCrawlState(nextState) {
+    uiState.crawlState = nextState;
+    await storageSet({ hoAutoCrawlState: nextState });
+  }
+
+  function dispatchSelectChange(selectEl, nextValue) {
+    if (!selectEl) return false;
+    selectEl.value = String(nextValue);
+    const EventCtor =
+      (document.defaultView && document.defaultView.Event) || Event;
+    selectEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
+    return true;
+  }
+
+  async function startMultiClassAutoCrawl(preferredLessonOverride) {
+    const info = Core.detectEokulPage(document);
+    const classes =
+      info.realClasses && info.realClasses.length > 0
+        ? info.realClasses
+        : Core.getRealClassOptions(document);
+    if (!classes || classes.length === 0) {
+      return {
+        ok: false,
+        error: "Sayfada taranacak sınıf/şube listesi (#ddlSinifiSubesi) bulunamadı.",
+      };
+    }
+
+    const prefLesson = String(
+      preferredLessonOverride !== undefined
+        ? preferredLessonOverride
+        : uiState.preferredCrawlLesson || info.lessonName || (info.availableLessons[0] && info.availableLessons[0].label) || ""
+    ).trim();
+
+    const crawl = Core.createAutoCrawlState({
+      classes,
+      preferredLessonName: prefLesson,
+      startClassValue: info.selectedClassValue,
+      startClassKey: info.classMeta.canonicalKey,
+    });
+    crawl.lastStepAt = Date.now();
+    uiState.preferredCrawlLesson = prefLesson;
+    uiState.open = true;
+    uiState.tab = "progress";
+    uiState.notice = `Otomatik sınıf taraması başlatıldı (${classes.length} sınıf · Ana Branş: ${prefLesson || "İlk Ders"}). Her sınıf yalnızca okunur; not değişikliği veya Kaydet işlemi yapılmaz.`;
+    uiState.noticeTone = "ok";
+    await saveCrawlState(crawl);
+    renderDock();
+    clearCrawlStepTimer();
+    crawlStepTimerId = setTimeout(() => {
+      void runAutoCrawlStep();
+    }, 220);
+    return { ok: true, crawlState: crawl };
+  }
+
+  async function stopMultiClassAutoCrawl(reasonText) {
+    clearCrawlStepTimer();
+    if (!uiState.crawlState) return { ok: true };
+    const stopped = Object.assign({}, uiState.crawlState, {
+      active: false,
+      stoppedByUser: true,
+      phase: "stopped",
+      finishedAt: new Date().toISOString(),
+      finishedDateTimeTr: Core.formatDateTimeTr(new Date()),
+      lastStepAt: Date.now(),
+    });
+    await saveCrawlState(stopped);
+    uiState.notice =
+      reasonText ||
+      `Otomatik sınıf taraması durduruldu (${stopped.completedCount}/${stopped.queue.length} sınıf çekildi).`;
+    uiState.noticeTone = "warn";
+    renderDock();
+    return { ok: true, crawlState: stopped };
+  }
+
+  async function runAutoCrawlStep() {
+    if (crawlStepInFlight) return;
+    const crawl = uiState.crawlState;
+    if (!crawl || !crawl.active) return;
+    if (Core.isAutoCrawlStateStale(crawl)) {
+      await stopMultiClassAutoCrawl(
+        "Önceki yarım kalmış otomatik tarama zaman aşımına uğradığı için güvenli biçimde durduruldu."
+      );
+      return;
+    }
+
+    const idx = Number(crawl.currentIndex) || 0;
+    const target = Array.isArray(crawl.queue) ? crawl.queue[idx] : null;
+    if (!target) {
+      const doneState = Object.assign({}, crawl, {
+        active: false,
+        phase: "finished",
+        finishedAt: new Date().toISOString(),
+        finishedDateTimeTr: Core.formatDateTimeTr(new Date()),
+      });
+      await saveCrawlState(doneState);
+      renderDock();
+      return;
+    }
+
+    crawlStepInFlight = true;
+    try {
+      const classSel = document.getElementById("ddlSinifiSubesi");
+      const lessonSel = document.getElementById("ddlDersler");
+      const listBtn = document.getElementById("btnListele");
+      const info = Core.detectEokulPage(document);
+
+      if (!classSel) {
+        await stopMultiClassAutoCrawl(
+          "Sınıf seçim menüsü (#ddlSinifiSubesi) bu sayfada bulunamadığı için tarama durduruldu."
+        );
+        return;
+      }
+
+      // ADIM 1: Hedef sınıfı seç
+      if (crawl.phase === "select_class") {
+        const curKey = info.classMeta.canonicalKey;
+        const alreadyOnTarget =
+          (target.value && String(classSel.value) === String(target.value)) ||
+          (curKey && target.canonicalKey && curKey === target.canonicalKey);
+
+        if (alreadyOnTarget) {
+          const next = Object.assign({}, crawl, {
+            phase: "select_lesson_and_list",
+            stepAttempts: 0,
+            lastStepAt: Date.now(),
+          });
+          await saveCrawlState(next);
+          renderDock();
+          crawlStepInFlight = false;
+          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 160);
+          return;
+        }
+
+        const optExists = Array.from(classSel.options || []).some(
+          (o) => String(o.value) === String(target.value)
+        );
+        if (!optExists) {
+          const next = Core.markAutoCrawlItemResult(crawl, idx, {
+            status: "skipped",
+            note: "Sınıf menüde bulunamadı.",
+          });
+          await saveCrawlState(next);
+          renderDock();
+          if (next.active) {
+            crawlStepInFlight = false;
+            crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 250);
+          }
+          return;
+        }
+
+        const next = Object.assign({}, crawl, {
+          phase: "select_lesson_and_list",
+          stepAttempts: 0,
+          lastStepAt: Date.now(),
+        });
+        await saveCrawlState(next);
+        renderDock();
+        dispatchSelectChange(classSel, target.value);
+        // ASP.NET PostBack sayfayı yenilemezse (UpdatePanel / yerel test), bekleme sonrası devam et
+        crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 1100);
+        return;
+      }
+
+      // ADIM 2: Ana branşı seç (sınıf listesi dersten bağımsız olduğundan tek ders seçilir)
+      if (crawl.phase === "select_lesson_and_list") {
+        const curKey = info.classMeta.canonicalKey;
+        const onTargetClass =
+          (target.value && String(classSel.value) === String(target.value)) ||
+          (curKey && target.canonicalKey && curKey === target.canonicalKey);
+
+        if (!onTargetClass) {
+          const attempts = (Number(crawl.stepAttempts) || 0) + 1;
+          if (attempts >= 3) {
+            const next = Core.markAutoCrawlItemResult(crawl, idx, {
+              status: "error",
+              note: "Sınıf geçişi tamamlanamadı.",
+            });
+            await saveCrawlState(next);
+            renderDock();
+            if (next.active) {
+              crawlStepInFlight = false;
+              crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 300);
+            }
+            return;
+          }
+          const retry = Object.assign({}, crawl, {
+            phase: "select_class",
+            stepAttempts: attempts,
+            lastStepAt: Date.now(),
+          });
+          await saveCrawlState(retry);
+          crawlStepInFlight = false;
+          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 450);
+          return;
+        }
+
+        const lessons = Core.getRealLessonOptions(document);
+        if (lessonSel && lessons.length === 0) {
+          const next = Core.markAutoCrawlItemResult(crawl, idx, {
+            status: "skipped",
+            note: "Bu sınıfta listelenecek ders bulunamadı.",
+          });
+          await saveCrawlState(next);
+          renderDock();
+          if (next.active) {
+            crawlStepInFlight = false;
+            crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 250);
+          }
+          return;
+        }
+
+        const chosenLesson = Core.pickMainLessonOption(lessons, crawl.preferredLessonName);
+        if (lessonSel && chosenLesson && String(lessonSel.value) !== String(chosenLesson.value)) {
+          const next = Object.assign({}, crawl, {
+            phase: "click_list",
+            stepAttempts: 0,
+            lastStepAt: Date.now(),
+          });
+          await saveCrawlState(next);
+          renderDock();
+          dispatchSelectChange(lessonSel, chosenLesson.value);
+          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 650);
+          return;
+        }
+
+        const next = Object.assign({}, crawl, {
+          phase: "click_list",
+          stepAttempts: 0,
+          lastStepAt: Date.now(),
+        });
+        await saveCrawlState(next);
+        crawlStepInFlight = false;
+        crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 160);
+        return;
+      }
+
+      // ADIM 3: Listele düğmesine bas (ASP.NET PostBack ile #dgListem güncellenir)
+      if (crawl.phase === "click_list") {
+        const next = Object.assign({}, crawl, {
+          phase: "extract_current",
+          stepAttempts: 0,
+          lastStepAt: Date.now(),
+        });
+        await saveCrawlState(next);
+        renderDock();
+        if (listBtn) {
+          listBtn.click();
+          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 950);
+        } else {
+          crawlStepInFlight = false;
+          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 200);
+        }
+        return;
+      }
+
+      // ADIM 4: Açılan sınıfın öğrenci listesini ve mevcut e-Okul not durumunu çek
+      if (crawl.phase === "extract_current") {
+        const res = await pullAndStoreCurrentClassRoster({
+          autoTriggered: true,
+          fromCrawl: true,
+        });
+        let next;
+        if (res && res.ok) {
+          uiState.pulledMap[res.record.classKey] = res.record;
+          uiState.lastRosterResult = res;
+          uiState.liveRosterComparison = res.comparison;
+          next = Core.markAutoCrawlItemResult(crawl, idx, {
+            status: "done",
+            studentCount: res.record.studentCount,
+            hasChanges: Boolean(res.diff && res.diff.hasChanges),
+            newCount: (res.diff && res.diff.newCount) || 0,
+            missingPreservedCount: (res.diff && res.diff.missingPreservedCount) || 0,
+            extractedDateTimeTr: res.record.extractedDateTimeTr,
+            lessonName: res.record.lessonName,
+            note:
+              res.diff && res.diff.hasChanges
+                ? `+${res.diff.newCount} yeni, -${res.diff.missingPreservedCount} çıkan`
+                : "Güncellendi",
+          });
+        } else {
+          const attempts = (Number(crawl.stepAttempts) || 0) + 1;
+          if (attempts < 2 && listBtn) {
+            const retry = Object.assign({}, crawl, {
+              phase: "click_list",
+              stepAttempts: attempts,
+              lastStepAt: Date.now(),
+            });
+            await saveCrawlState(retry);
+            crawlStepInFlight = false;
+            crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 550);
+            return;
+          }
+          next = Core.markAutoCrawlItemResult(crawl, idx, {
+            status: "skipped",
+            note: (res && res.error) || "Öğrenci tablosu (#dgListem) boş.",
+          });
+        }
+
+        await saveCrawlState(next);
+        if (!next.active) {
+          uiState.open = true;
+          uiState.tab = "progress";
+          uiState.notice = `✓ Otomatik tarama tamamlandı: ${next.completedCount}/${next.queue.length} sınıf listesi ve not durumları güncellendi${next.changedCount > 0 ? ` (${next.changedCount} sınıfta öğrenci değişikliği var)` : ""}.`;
+          uiState.noticeTone = next.changedCount > 0 ? "warn" : "ok";
+        }
+        renderDock();
+        if (next.active) {
+          crawlStepInFlight = false;
+          crawlStepTimerId = setTimeout(() => void runAutoCrawlStep(), 380);
+        }
+      }
+    } finally {
+      crawlStepInFlight = false;
+    }
+  }
 
   async function compareCurrentClassRoster(applyOnPage) {
     const stored = await storageGet([
@@ -3740,6 +4725,7 @@
     const record = Object.assign({}, extracted, {
       classKey,
       autoPulled: Boolean(options.autoTriggered),
+      fromCrawl: Boolean(options.fromCrawl),
       hasChanges: diff.hasChanges,
       comparedAgainstSource: baseline.source,
       comparedAgainstLabel: baseline.sourceLabel,
@@ -3764,12 +4750,35 @@
       pullHistory: nextHistory,
     });
 
+    const slotProgress = Core.summarizeSlotProgressFromStudents(extracted.students, {
+      exclude6000Plus: uiState.settings.exclude6000Plus,
+    });
+    record.slotProgress = slotProgress;
+
+    const progressMap = Object.assign(
+      {},
+      (await storageGet(["hoClassProgressByClass"])).hoClassProgressByClass || {}
+    );
+    progressMap[classKey] = {
+      ok: true,
+      classKey,
+      className: extracted.className,
+      eokulClassLabel: extracted.eokulClassLabel,
+      lessonName: extracted.lessonName,
+      studentCount: extracted.studentCount,
+      updatedAt: extracted.extractedAt,
+      updatedDateTimeTr: extracted.extractedDateTimeTr,
+      slotProgress,
+    };
+    uiState.progressMap = progressMap;
+
     pulledMap[classKey] = record;
     selfRosterWriteInFlight = true;
     try {
       await storageSet({
         hoPulledRostersByClass: pulledMap,
         hoLastPulledRoster: record,
+        hoClassProgressByClass: progressMap,
       });
     } finally {
       setTimeout(() => {
@@ -3809,14 +4818,17 @@
   const uiState = {
     open: false,
     helpOpen: false,
-    tab: "scores", // "scores" | "roster" | "settings"
+    tab: "scores", // "scores" | "roster" | "progress" | "settings"
     slotKey: "yazili_1",
     selectedPreviewSlots: ["yazili_1"],
     settings: Core.normalizeUserSettings(),
     scorePacket: null,
     scorePacketsBySlot: {},
     pulledMap: {},
+    progressMap: {},
     siteMap: {},
+    crawlState: null,
+    preferredCrawlLesson: "",
     liveRosterComparison: null,
     lastPreviewResult: null,
     lastFillResult: null,
@@ -3884,6 +4896,16 @@
         exclude6000Plus: uiState.settings.exclude6000Plus,
         onExclude6000Change: (nextVal) => {
           void saveSettingsPatch({ exclude6000Plus: nextVal });
+        },
+        onTransferEvent: (evRes) => {
+          if (evRes && evRes.ok) {
+            const transferredKeys = Array.isArray(evRes.slotResults)
+              ? evRes.slotResults
+                  .filter((sr) => sr && sr.result && sr.result.ok)
+                  .map((sr) => sr.slotKey)
+              : targetSlots;
+            void syncCurrentClassGradeProgress(transferredKeys).then(() => renderDock());
+          }
         },
       }
     );
@@ -3975,6 +4997,9 @@
       }
       if (msg.type === "EOKUL_FILL_SCORES") {
         const res = Core.fillScoresIntoPage(document, msg.packet, msg.options);
+        if (res && res.ok) {
+          void syncCurrentClassGradeProgress([res.slotKey]).then(() => renderDock());
+        }
         sendResponse(res);
         return false;
       }
@@ -3985,7 +5010,50 @@
           msg.selectedSlots,
           msg.options
         );
+        if (res && res.ok) {
+          const okSlots = (res.slotResults || [])
+            .filter((sr) => sr && sr.result && sr.result.ok)
+            .map((sr) => sr.slotKey);
+          void syncCurrentClassGradeProgress(okSlots).then(() => renderDock());
+        }
         sendResponse(res);
+        return false;
+      }
+      if (msg.type === "EOKUL_START_AUTO_CRAWL") {
+        startMultiClassAutoCrawl(msg.preferredLessonName)
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      if (msg.type === "EOKUL_STOP_AUTO_CRAWL") {
+        stopMultiClassAutoCrawl()
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      if (msg.type === "EOKUL_REFRESH_PROGRESS") {
+        syncCurrentClassGradeProgress([])
+          .then((res) => {
+            renderDock();
+            sendResponse(res || { ok: false, error: "Durum okunamadı." });
+          })
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      if (msg.type === "EOKUL_SWITCH_CLASS") {
+        const classSel = document.getElementById("ddlSinifiSubesi");
+        if (!classSel || !msg.optionValue) {
+          sendResponse({ ok: false, error: "Sınıf değiştirilemedi." });
+          return false;
+        }
+        dispatchSelectChange(classSel, msg.optionValue);
+        sendResponse({ ok: true });
         return false;
       }
       if (msg.type === "EOKUL_RENDER_INLINE_PREVIEW") {
@@ -4098,8 +5166,10 @@
       "hoScorePacket",
       "hoScorePacketsBySlot",
       "hoPulledRostersByClass",
+      "hoClassProgressByClass",
       "hoSiteRostersByClass",
       "hoLastPulledRoster",
+      "hoAutoCrawlState",
     ]);
     uiState.settings = Core.normalizeUserSettings(data.hoUserSettings);
 
@@ -4123,13 +5193,50 @@
       }
     }
     uiState.pulledMap = data.hoPulledRostersByClass || {};
+    uiState.progressMap = data.hoClassProgressByClass || {};
     uiState.siteMap = data.hoSiteRostersByClass || {};
 
-    // 1) Varsayılan açık: Otomatik tarihli liste çekme (veya kapalıysa yalnızca karşılaştırma)
+    const pageInfoNow = Core.detectEokulPage(document);
+    if (!uiState.preferredCrawlLesson) {
+      uiState.preferredCrawlLesson =
+        (data.hoAutoCrawlState && data.hoAutoCrawlState.preferredLessonName) ||
+        pageInfoNow.lessonName ||
+        (pageInfoNow.availableLessons &&
+          pageInfoNow.availableLessons[0] &&
+          pageInfoNow.availableLessons[0].label) ||
+        "";
+    }
+
+    // Aktif çoklu sınıf otomatik taraması varsa ara PostBack'lerde yanlış sınıftan otomatik çekim yapma; doğrudan FSM adımını sürdür!
+    if (data.hoAutoCrawlState && data.hoAutoCrawlState.active) {
+      if (Core.isAutoCrawlStateStale(data.hoAutoCrawlState)) {
+        const expired = Object.assign({}, data.hoAutoCrawlState, {
+          active: false,
+          phase: "stopped",
+        });
+        uiState.crawlState = expired;
+        await storageSet({ hoAutoCrawlState: expired });
+      } else {
+        uiState.crawlState = data.hoAutoCrawlState;
+        uiState.open = true;
+        uiState.tab = "progress";
+        renderDock();
+        clearCrawlStepTimer();
+        crawlStepTimerId = setTimeout(() => {
+          void runAutoCrawlStep();
+        }, 420);
+        return;
+      }
+    } else if (data.hoAutoCrawlState) {
+      uiState.crawlState = data.hoAutoCrawlState;
+    }
+
+    // 1) Varsayılan açık: Otomatik tarihli liste çekme (veya kapalıysa yalnızca karşılaştırma + not durumu okuma)
     if (uiState.settings.autoPullRoster) {
       await runAutoPullIfEnabled();
     } else {
       refreshLiveRosterComparison(true);
+      await syncCurrentClassGradeProgress([]);
     }
 
     // 2) Varsayılan açık: Yüklü puan paketi varsa satır altında otomatik önizleme (aktarım yalnızca tıklanınca!)
@@ -4161,8 +5268,8 @@
       }
       .fab:hover { background: #075985; }
       .panel {
-        width: min(386px, calc(100vw - 24px));
-        max-height: min(85vh, 660px);
+        width: min(438px, calc(100vw - 24px));
+        max-height: min(86vh, 690px);
         display: flex; flex-direction: column;
         background: #ffffff; color: #0f172a;
         border: 2px solid #0369a1; border-radius: 12px;
@@ -4260,13 +5367,59 @@
       .mini-item:last-child { border-bottom: 0; }
       .guide-list { margin: 5px 0 0; padding-left: 16px; }
       .guide-list li { margin-bottom: 4px; font-size: 11.5px; line-height: 1.4; }
+      .progress-wrap {
+        width: 100%; overflow-x: auto;
+        border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff;
+      }
+      table.progress-tbl {
+        width: 100%; border-collapse: collapse; font-size: 10.5px;
+      }
+      table.progress-tbl th {
+        background: #f1f5f9; color: #0f172a; font-weight: 800;
+        padding: 5px 4px; border-bottom: 1px solid #cbd5e1;
+        text-align: center; white-space: nowrap;
+      }
+      table.progress-tbl th:first-child { text-align: left; padding-left: 6px; }
+      table.progress-tbl td {
+        padding: 4px 3px; border-bottom: 1px solid #e2e8f0;
+        text-align: center; vertical-align: middle;
+      }
+      table.progress-tbl td:first-child { text-align: left; padding-left: 6px; white-space: nowrap; }
+      table.progress-tbl tr:last-child td { border-bottom: 0; }
+      table.progress-tbl tr.row-active td { background: #f0f9ff; }
+      .cls-jump-btn {
+        border: 0; background: transparent; color: #0369a1; padding: 0;
+        font-size: 11px; font-weight: 800; cursor: pointer; text-align: left;
+        text-decoration: underline;
+      }
+      .cls-jump-btn:hover { color: #0c4a6e; }
+      .cell-pill {
+        display: inline-block; padding: 1px 5px; border-radius: 4px;
+        font-size: 9.5px; font-weight: 800; white-space: nowrap;
+      }
+      .cp-ok { background: #047857; color: #ffffff; }
+      .cp-part { background: #b45309; color: #ffffff; }
+      .cp-sky { background: #0369a1; color: #ffffff; }
+      .cp-err { background: #be123c; color: #ffffff; }
+      .cp-empty { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
+      .crawl-bar-track {
+        width: 100%; height: 7px; border-radius: 999px;
+        background: #e2e8f0; overflow: hidden; margin-top: 5px;
+      }
+      .crawl-bar-fill {
+        height: 100%; background: #047857; transition: width 0.25s ease;
+      }
       .hidden-input { display: none; }
     `;
 
     if (!uiState.open) {
       const liveCmp = uiState.liveRosterComparison;
+      const activeCrawl = uiState.crawlState && uiState.crawlState.active ? uiState.crawlState : null;
       let fabChangeBadge = "";
-      if (liveCmp && liveCmp.diff && liveCmp.diff.hadPrevious) {
+      if (activeCrawl) {
+        const doneN = Math.min(activeCrawl.queue.length, (activeCrawl.currentIndex || 0) + 1);
+        fabChangeBadge = `<span class="badge b-warn">🤖 ${doneN}/${activeCrawl.queue.length} Taranıyor…</span>`;
+      } else if (liveCmp && liveCmp.diff && liveCmp.diff.hadPrevious) {
         if (liveCmp.diff.hasChanges) {
           const parts = [];
           if (liveCmp.diff.newCount > 0) parts.push(`+${liveCmp.diff.newCount} Yeni`);
@@ -4512,10 +5665,176 @@
       (savedClassRec && (savedClassRec.extractedDateTimeTr || savedClassRec.extractedDateTr)) ||
       "";
 
+    const realClasses =
+      info.realClasses && info.realClasses.length > 0
+        ? info.realClasses
+        : Core.getRealClassOptions(document);
+    const availableLessons =
+      info.availableLessons && info.availableLessons.length > 0
+        ? info.availableLessons
+        : Core.getRealLessonOptions(document);
+    const crawl = uiState.crawlState || null;
+    const isCrawlActive = Boolean(crawl && crawl.active);
+    const crawlTotal = crawl && Array.isArray(crawl.queue) ? crawl.queue.length : 0;
+    const crawlDone = crawl ? (crawl.completedCount || 0) + (crawl.skippedCount || 0) + (crawl.errorCount || 0) : 0;
+    const crawlCurItem =
+      isCrawlActive && crawl.queue[crawl.currentIndex] ? crawl.queue[crawl.currentIndex] : null;
+    const crawlPct = crawlTotal > 0 ? Math.min(100, Math.round((crawlDone / crawlTotal) * 100)) : 0;
+
+    const activeCrawlBannerHtml = isCrawlActive
+      ? `<div class="box warn" id="ho-crawl-live-banner">
+           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:6px">
+             <strong>🤖 Otomatik Sınıf Taraması: ${Math.min(crawlTotal, crawlDone + 1)} / ${crawlTotal}</strong>
+             <button type="button" class="btn btn-danger" id="ho-stop-crawl-top-btn" style="flex:0 0 auto;padding:3px 9px;font-size:10.5px">⏹ Durdur</button>
+           </div>
+           <div style="font-size:11px;margin-top:3px">
+             Şu an: <strong>${escapeHtml((crawlCurItem && crawlCurItem.shortClassName) || "…")}</strong> ·
+             Ana Branş: <strong>${escapeHtml(crawl.preferredLessonName || "İlk Ders")}</strong>
+           </div>
+           <div class="crawl-bar-track"><div class="crawl-bar-fill" style="width:${crawlPct}%"></div></div>
+         </div>`
+      : "";
+
+    const lessonSelectOptionsHtml = availableLessons.length > 0
+      ? availableLessons
+          .map((l) => {
+            const selected =
+              Core.pickMainLessonOption([l], uiState.preferredCrawlLesson) &&
+              l.label === uiState.preferredCrawlLesson;
+            return `<option value="${escapeHtml(l.label)}" ${selected ? "selected" : ""}>${escapeHtml(l.label)}</option>`;
+          })
+          .join("")
+      : `<option value="${escapeHtml(uiState.preferredCrawlLesson || "")}">${escapeHtml(uiState.preferredCrawlLesson || "İlk geçerli ders otomatik seçilir")}</option>`;
+
+    const progressMatrix = Core.buildClassProgressMatrixRows({
+      knownClasses: realClasses,
+      pulledMap: uiState.pulledMap,
+      progressMap: uiState.progressMap,
+      crawlState: uiState.crawlState,
+      activeClassKey: info.classMeta.canonicalKey,
+      exclude6000Plus: s.exclude6000Plus,
+    });
+
+    function renderSlotStatusPill(groupObj) {
+      if (!groupObj || groupObj.status === "empty") {
+        return `<span class="cell-pill cp-empty" title="${escapeHtml((groupObj && groupObj.detailText) || "Henüz giriş yok")}">—</span>`;
+      }
+      const cls = groupObj.status === "complete" ? "cp-ok" : "cp-part";
+      return `<span class="cell-pill ${cls}" title="${escapeHtml(groupObj.detailText)}">${escapeHtml(groupObj.compactLabel)}</span>`;
+    }
+
+    function renderRosterStatusPill(row) {
+      let cls = "cp-empty";
+      if (row.rosterStatus === "updated") cls = "cp-ok";
+      else if (row.rosterStatus === "changed") cls = "cp-part";
+      else if (row.rosterStatus === "crawling") cls = "cp-sky";
+      else if (row.rosterStatus === "error") cls = "cp-err";
+      else if (row.rosterStatus === "skipped") cls = "cp-part";
+      return `<span class="cell-pill ${cls}" title="${escapeHtml(row.rosterDetail)}">${escapeHtml(row.rosterLabel)}</span>`;
+    }
+
+    const progressTabHtml = `
+      <div class="box ok">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
+          <strong>📊 Sınıf Listesi &amp; Not Girişi Durum Tablosu</strong>
+          <span class="badge b-sky">${progressMatrix.summary.pulledClasses}/${progressMatrix.summary.totalClasses} Liste ✓</span>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">
+          <span class="badge ${progressMatrix.summary.yazili1Done > 0 ? "b-ok" : "b-soft"}">1. Yazılı: ${progressMatrix.summary.yazili1Done}/${progressMatrix.summary.totalClasses}</span>
+          <span class="badge ${progressMatrix.summary.yazili2Done > 0 ? "b-ok" : "b-soft"}">2. Yazılı: ${progressMatrix.summary.yazili2Done}/${progressMatrix.summary.totalClasses}</span>
+          <span class="badge ${progressMatrix.summary.etkinlikDone > 0 ? "b-ok" : "b-soft"}">Etkinlik: ${progressMatrix.summary.etkinlikDone}/${progressMatrix.summary.totalClasses}</span>
+          <span class="badge ${progressMatrix.summary.projeDone > 0 ? "b-ok" : "b-soft"}">Proje: ${progressMatrix.summary.projeDone}/${progressMatrix.summary.totalClasses}</span>
+        </div>
+      </div>
+      ${
+        progressMatrix.rows.length > 0
+          ? `<div class="progress-wrap">
+               <table class="progress-tbl" aria-label="Sınıf ve Not Girişi Durum Tablosu">
+                 <thead>
+                   <tr>
+                     <th>Sınıf</th>
+                     <th>Liste</th>
+                     <th title="1. Yazılı Sınav">1.Y</th>
+                     <th title="2. Yazılı Sınav">2.Y</th>
+                     <th title="Ders Etkinliklerine Katılım (Sınıf Etkinliği)">Etk.</th>
+                     <th title="Proje">Prj.</th>
+                   </tr>
+                 </thead>
+                 <tbody>
+                   ${progressMatrix.rows
+                     .map((row) => {
+                       const clsTitle = [
+                         row.className,
+                         row.studentCount ? `${row.studentCount} öğrenci` : "",
+                         row.lessonName || "",
+                         row.extractedDateTimeTr ? `Son kontrol: ${row.extractedDateTimeTr}` : "",
+                       ]
+                         .filter(Boolean)
+                         .join(" · ");
+                       return `<tr class="${row.isCurrentPage ? "row-active" : ""}">
+                         <td title="${escapeHtml(clsTitle)}">
+                           ${
+                             row.optionValue && !isCrawlActive
+                               ? `<button type="button" class="cls-jump-btn" data-ho-jump-class="${escapeHtml(row.optionValue)}">${escapeHtml(row.className)}</button>`
+                               : `<strong>${escapeHtml(row.className)}</strong>`
+                           }${row.studentCount ? `<div style="font-size:9px;color:#475569">${row.studentCount} öğr.</div>` : ""}
+                         </td>
+                         <td>${renderRosterStatusPill(row)}</td>
+                         <td>${renderSlotStatusPill(row.yazili1)}</td>
+                         <td>${renderSlotStatusPill(row.yazili2)}</td>
+                         <td>${renderSlotStatusPill(row.etkinlik)}</td>
+                         <td>${renderSlotStatusPill(row.proje)}</td>
+                       </tr>`;
+                     })
+                     .join("")}
+                 </tbody>
+               </table>
+             </div>`
+          : `<div class="box">Henüz listelenmiş sınıf yok. <em>🤖 Tüm Sınıfları Otomatik Tara</em> ile tüm şubelerinizi tek seferde tarayabilirsiniz.</div>`
+      }
+      <div style="font-size:10.5px;color:#334155;line-height:1.38">
+        <strong>İşaretler:</strong> <span class="cell-pill cp-ok">✓</span> Tamamlandı/Güncel · <span class="cell-pill cp-part">◐</span> Kısmi Giriş / Değişiklik · <span class="cell-pill cp-empty">—</span> Giriş Yok · Sınıf adına tıklayarak o şubeye geçebilirsiniz.
+      </div>
+      <div class="row-btns">
+        ${
+          isCrawlActive
+            ? `<button type="button" class="btn btn-danger" id="ho-progress-stop-crawl-btn">⏹ Otomatik Taramayı Durdur</button>`
+            : `<button type="button" class="btn btn-primary" id="ho-progress-start-crawl-btn" ${realClasses.length === 0 ? "disabled" : ""}>🤖 Tüm Sınıfları Otomatik Tara (${realClasses.length})</button>`
+        }
+        <button type="button" class="btn btn-sky" id="ho-progress-refresh-btn">↻ Bu Sınıfı Yenile</button>
+      </div>
+      ${
+        stagedList.length > 0
+          ? `<div class="row-btns">
+               <button type="button" class="btn btn-primary" id="ho-progress-push-roster-btn">Hızlı Oku'ya Direkt Aktar (${stagedList.length} Sınıf)</button>
+               <button type="button" class="btn" id="ho-progress-dl-roster-btn">💾 Sınıf Listesini İndir</button>
+             </div>`
+          : ""
+      }
+    `;
+
     const rosterTabHtml = `
       <div class="meta-bar" style="justify-content:space-between;align-items:center">
         <span class="badge ${s.autoPullRoster ? "b-ok" : "b-soft"}">🤖 Otomatik Liste Çekimi: ${s.autoPullRoster ? "Açık" : "Kapalı"}</span>
         <button type="button" class="btn" id="ho-roster-goto-settings-btn" style="flex:0 0 auto;padding:3px 7px;font-size:10.5px">⚙️ Ayarlar</button>
+      </div>
+      <div class="box ok">
+        <strong>🤖 Tüm Sınıfları Otomatik Gezerek Liste Çek (${realClasses.length} Sınıf):</strong>
+        <div style="font-size:11px;margin-top:3px">
+          Sınıf/şube listesindeki tüm sınıfları tek tek gezer, her sınıfta yalnızca <strong>ana branşı</strong> seçip <em>Listele</em> yapar, öğrenci listesini kayıpsız çeker ve mevcut not durumlarını <strong>📊 Durum</strong> tablosunda onaylar. (Hiçbir not değiştirilmez / Kaydet'e basılmaz.)
+        </div>
+        <label class="field" style="margin-top:6px">
+          <span>Ana Branş / Ders (Sınıf listesi için tek ders yeterlidir)</span>
+          <select id="ho-crawl-lesson-select" ${isCrawlActive ? "disabled" : ""}>${lessonSelectOptionsHtml}</select>
+        </label>
+        <div class="row-btns" style="margin-top:7px">
+          ${
+            isCrawlActive
+              ? `<button type="button" class="btn btn-danger" id="ho-stop-crawl-btn">⏹ Taramayı Durdur (${crawlDone}/${crawlTotal})</button>`
+              : `<button type="button" class="btn btn-primary" id="ho-start-crawl-btn" ${realClasses.length === 0 ? "disabled" : ""}>🤖 Tüm Sınıfları Otomatik Gez &amp; Çek (${realClasses.length} Sınıf)</button>`
+          }
+          <button type="button" class="btn btn-sky" id="ho-open-progress-tab-btn" style="flex:0 1 auto">📊 Durum (${progressMatrix.summary.pulledClasses}/${progressMatrix.summary.totalClasses})</button>
+        </div>
       </div>
       <div class="box">
         <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki kayıtlı listeyle karşılaştırılarak <strong>yeni gelen</strong> ve <strong>listeden çıkan</strong> öğrenciler hem burada hem e-Okul sayfasında gösterilir (eksik öğrenciler ASLA silinmez).
@@ -4644,7 +5963,8 @@
         <strong>📘 Hızlı Kullanım Rehberi:</strong>
         <ol class="guide-list">
           <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya indirdiğiniz not dosyasını yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden görünür. Not girişi açıksa puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek ya da üstten toplu aktarın. Son olarak e-Okul'un kendi <strong>Kaydet</strong> düğmesine manuel basın.</li>
-          <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa her sınıf açıldığında liste tarih-saat damgasıyla hafızaya alınır ve önceki kayıtla farklar (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir. Silme asla yapılmaz; <em>Hızlı Oku'ya Direkt Aktar</em> veya <em>Sınıf Listesini İndir</em> ile aktarın.</li>
+          <li><strong>👥 Liste Çek:</strong> Tek sınıfta anlık çekim yapabilir veya <em>🤖 Tüm Sınıfları Otomatik Gez &amp; Çek</em> ile tüm şubelerinizin listesini ana branş üzerinden kendiliğinden gezdirip kayıpsız toplayabilirsiniz. Silme asla yapılmaz; <em>Hızlı Oku'ya Direkt Aktar</em> veya <em>Sınıf Listesini İndir</em> ile aktarın.</li>
+          <li><strong>📊 Durum:</strong> e-Okul şablonuna uygun tabloda (<code>Sınıf · Liste · 1.Y · 2.Y · Etkinlik · Proje</code>) hangi sınıfların listesinin güncellendiğini ve hangi notların girildiğini tek bakışta takip edebilirsiniz.</li>
           <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci koruması, dolu kutu koruma ve isim doğrulamayı dilediğiniz zaman açıp kapatabilirsiniz.</li>
         </ol>
       </div>
@@ -4682,6 +6002,7 @@
             : `<div class="tabs" role="tablist">
                  <button type="button" class="tab ${uiState.tab === "scores" ? "active" : ""}" data-tab="scores"><span>📝</span><span>Not Aktar</span></button>
                  <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster"><span>👥</span><span>Liste Çek</span></button>
+                 <button type="button" class="tab ${uiState.tab === "progress" ? "active" : ""}" data-tab="progress"><span>📊</span><span>Durum</span></button>
                  <button type="button" class="tab ${uiState.tab === "settings" ? "active" : ""}" data-tab="settings"><span>⚙️</span><span>Ayarlar</span></button>
                </div>`
         }
@@ -4689,14 +6010,14 @@
           ${
             uiState.helpOpen
               ? helpOverlayHtml
-              : `${topRosterAlertHtml}
+              : `${activeCrawlBannerHtml}${topRosterAlertHtml}
                  <div class="meta-bar">
                    <span class="badge b-sky">${escapeHtml(info.classMeta.shortClassName || "Şube")}</span>
                    ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 26))}</span>` : ""}
                    <span class="badge b-ok">${escapeHtml(RUNTIME_LABEL)}</span>
                  </div>
                  ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : uiState.noticeTone === "info" ? "" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
-                 ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : settingsTabHtml}`
+                 ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : uiState.tab === "progress" ? progressTabHtml : settingsTabHtml}`
           }
         </div>
       </section>
@@ -4806,7 +6127,90 @@
         }
       );
       uiState.notice = "";
+      if (uiState.lastFillResult && uiState.lastFillResult.ok) {
+        const okSlots = (uiState.lastFillResult.slotResults || [])
+          .filter((sr) => sr && sr.result && sr.result.ok)
+          .map((sr) => sr.slotKey);
+        void syncCurrentClassGradeProgress(okSlots).then(() => renderDock());
+      } else {
+        renderDock();
+      }
+    });
+    bind("ho-crawl-lesson-select", "change", (e) => {
+      uiState.preferredCrawlLesson = e.target.value;
+    });
+    bind("ho-start-crawl-btn", "click", async () => {
+      const res = await startMultiClassAutoCrawl(uiState.preferredCrawlLesson);
+      if (!res.ok) {
+        uiState.notice = res.error;
+        uiState.noticeTone = "err";
+        renderDock();
+      }
+    });
+    bind("ho-stop-crawl-btn", "click", () => {
+      void stopMultiClassAutoCrawl();
+    });
+    bind("ho-stop-crawl-top-btn", "click", () => {
+      void stopMultiClassAutoCrawl();
+    });
+    bind("ho-progress-start-crawl-btn", "click", async () => {
+      const res = await startMultiClassAutoCrawl(uiState.preferredCrawlLesson);
+      if (!res.ok) {
+        uiState.notice = res.error;
+        uiState.noticeTone = "err";
+        renderDock();
+      }
+    });
+    bind("ho-progress-stop-crawl-btn", "click", () => {
+      void stopMultiClassAutoCrawl();
+    });
+    bind("ho-open-progress-tab-btn", "click", () => {
+      uiState.tab = "progress";
+      uiState.notice = "";
       renderDock();
+    });
+    bind("ho-progress-refresh-btn", "click", async () => {
+      const res = await syncCurrentClassGradeProgress([]);
+      uiState.notice =
+        res && res.ok
+          ? `${res.className} not giriş durumu tablodan güncellendi (${res.updatedDateTimeTr}).`
+          : (res && res.error) || "Bu sınıfın not durumu okunamadı.";
+      uiState.noticeTone = res && res.ok ? "ok" : "err";
+      renderDock();
+    });
+    bind("ho-progress-push-roster-btn", "click", async () => {
+      const payload = Core.createRosterBundlePayload(
+        Object.values(uiState.pulledMap || {}),
+        "push"
+      );
+      await storageSet({ hoPendingRosterPush: payload });
+      uiState.notice = `${payload.classes.length} sınıfın öğrenci listesi açık Hızlı Oku sekmesine iletildi! Hızlı Oku → 4. e-Okul Aktarım sekmesinden onaylayabilirsiniz.`;
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+    bind("ho-progress-dl-roster-btn", "click", () => {
+      const classes = Object.values(uiState.pulledMap || {});
+      const payload = Core.createRosterBundlePayload(classes, "export");
+      const slug =
+        classes.length === 1
+          ? safeSlug(classes[0].className)
+          : `${classes.length}_Sinif`;
+      triggerJsonDownload(
+        `eokul_ogrenci_listesi_${slug}_v${payload.schemaVersion}.json`,
+        payload
+      );
+      uiState.notice = `${classes.length} sınıfın öğrenci listesi bilgisayarınıza indirildi.`;
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+    shadow.querySelectorAll("[data-ho-jump-class]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const val = btn.getAttribute("data-ho-jump-class");
+        const classSel = document.getElementById("ddlSinifiSubesi");
+        if (val && classSel) {
+          dispatchSelectChange(classSel, val);
+        }
+      });
     });
     bind("ho-clear-marks-btn", "click", () => {
       Core.clearPageHighlights(document);
@@ -4980,10 +6384,14 @@
     });
     bind("ho-confirm-clear-cache-btn", "click", async () => {
       uiState.pulledMap = {};
+      uiState.progressMap = {};
+      uiState.crawlState = null;
       uiState.lastRosterResult = null;
       uiState.confirmClearCache = false;
       await storageSet({
         hoPulledRostersByClass: {},
+        hoClassProgressByClass: {},
+        hoAutoCrawlState: null,
         hoLastPulledRoster: null,
         hoPendingRosterPush: null,
       });
@@ -5042,6 +6450,14 @@
         if (!selfRosterWriteInFlight) {
           refreshLiveRosterComparison(false);
         }
+        renderDock();
+      }
+      if (changes.hoClassProgressByClass) {
+        uiState.progressMap = changes.hoClassProgressByClass.newValue || {};
+        renderDock();
+      }
+      if (changes.hoAutoCrawlState) {
+        uiState.crawlState = changes.hoAutoCrawlState.newValue || null;
         renderDock();
       }
       if (changes.hoSiteRostersByClass) {

@@ -195,6 +195,8 @@ function buildViolentmonkeyUserscript(files, contract) {
     "hoScorePacket",
     "hoScorePacketsBySlot",
     "hoPulledRostersByClass",
+    "hoClassProgressByClass",
+    "hoAutoCrawlState",
     "hoLastPulledRoster",
     "hoPendingRosterPush",
     "hoSiteRostersByClass",
@@ -503,6 +505,19 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
     .list-scroll { max-height: 180px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; margin-top: 8px; }
     .list-row { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11.5px; }
     .list-row:last-child { border-bottom: 0; }
+    .progress-wrap { width: 100%; overflow-x: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; margin-top: 8px; }
+    table.progress-tbl { width: 100%; border-collapse: collapse; font-size: 11px; }
+    table.progress-tbl th { background: #f1f5f9; color: #0f172a; font-weight: 800; padding: 5px 4px; border-bottom: 1px solid #cbd5e1; text-align: center; white-space: nowrap; }
+    table.progress-tbl th:first-child { text-align: left; padding-left: 6px; }
+    table.progress-tbl td { padding: 4px 4px; border-bottom: 1px solid #e2e8f0; text-align: center; vertical-align: middle; }
+    table.progress-tbl td:first-child { text-align: left; padding-left: 6px; white-space: nowrap; }
+    table.progress-tbl tr:last-child td { border-bottom: 0; }
+    table.progress-tbl tr.row-active td { background: #f0f9ff; }
+    .cell-pill { display: inline-block; padding: 1px 5px; border-radius: 4px; font-size: 10px; font-weight: 800; white-space: nowrap; }
+    .cp-ok { background: #047857; color: #ffffff; }
+    .cp-part { background: #b45309; color: #ffffff; }
+    .cp-sky { background: #0369a1; color: #ffffff; }
+    .cp-empty { background: #f1f5f9; color: #475569; border: 1px solid #cbd5e1; }
     code { background: #e2e8f0; color: #0f172a; padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 11.5px; }
     .hidden { display: none !important; }
   </style>
@@ -585,11 +600,13 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
                 <select id="ddlSinifiSubesi">
                   <option value="demo-6e" selected>6. Sınıf / E Şubesi</option>
                   <option value="demo-5o">5. Sınıf / O Şubesi</option>
+                  <option value="demo-7a">7. Sınıf / A Şubesi</option>
                 </select>
               </label>
               <label style="font-weight:800;font-size:11.5px">Ders:
                 <select id="ddlDersler">
                   <option value="609" selected>BİLİŞİM TEKNOLOJİLERİ VE YAZILIM</option>
+                  <option value="610">SEÇMELİ ROBOTİK KODLAMA</option>
                 </select>
               </label>
               <span id="IOMToolbarActive1_kaydet_b" class="toolbar-save" title="Eklenti bu düğmeye ASLA otomatik basmaz; yalnızca vurgular.">💾 Kaydet (Manuel)</span>
@@ -631,6 +648,7 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
           <div id="lab-ext-tabs" class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
             <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">📝 Not Aktar</button>
             <button type="button" class="nav-tab" data-ext-tab="roster" style="padding:6px 10px;font-size:12px">👥 Liste Çek</button>
+            <button type="button" class="nav-tab" data-ext-tab="progress" style="padding:6px 10px;font-size:12px">📊 Durum</button>
             <button type="button" class="nav-tab" data-ext-tab="settings" style="padding:6px 10px;font-size:12px">⚙️ Ayarlar</button>
           </div>
 
@@ -695,6 +713,15 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
           </div>
 
           <div id="ext-pane-roster" class="hidden">
+            <div class="box ok">
+              <strong>🤖 Tüm Sınıfları Otomatik Gezerek Liste Çek:</strong>
+              <div style="font-size:11px;margin-top:3px">Sınıf listesini otomatik dolaşır, her sınıfta ana branşı seçip <em>Listele</em> yapar, listeyi kayıpsız çeker ve not durumlarını <strong>📊 Durum</strong> tablosunda onaylar.</div>
+              <div class="btn-row" style="margin-top:7px">
+                <button type="button" class="btn btn-ok" id="btn-lab-auto-crawl">🤖 Tüm Sınıfları Otomatik Gez &amp; Çek</button>
+                <button type="button" class="btn btn-sky" id="btn-lab-goto-progress">📊 Durum Tablosu</button>
+              </div>
+              <div id="lab-crawl-status" class="box hidden" style="margin-top:6px"></div>
+            </div>
             <div class="box">
               <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki listede olmayan öğrenciler <strong>+ Yeni Öğrenci</strong> rozetiyle, listeden çıkan öğrenciler ise silinmeden <strong>Listeden Çıkan</strong> olarak e-Okul sayfasında ve yukarıdaki bilgi alanında gösterilir (<code>Liste JSON v${rosterVer}</code>).
             </div>
@@ -709,6 +736,15 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
             <div id="lab-roster-missing-list" class="list-scroll hidden"></div>
             <div id="lab-roster-export-row" class="btn-row hidden">
               <button type="button" class="btn btn-ok" id="btn-lab-dl-roster">💾 Hızlı Oku İçin Liste JSON İndir (v${rosterVer})</button>
+            </div>
+          </div>
+
+          <div id="ext-pane-progress" class="hidden">
+            <div id="lab-progress-summary" class="box ok"></div>
+            <div id="lab-progress-table" class="progress-wrap"></div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-ok" id="btn-lab-progress-crawl">🤖 Tüm Sınıfları Otomatik Tara</button>
+              <button type="button" class="btn btn-sky" id="btn-lab-progress-refresh">↻ Durumu Yenile</button>
             </div>
           </div>
 
@@ -763,19 +799,24 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
     const SANDBOX_ROSTERS = {
       "demo-6e": [
-        { no: "101", name: "ÖRNEK ÖĞRENCİ BİR", s1: "", s2: "" },
-        { no: "102", name: "ÖRNEK ÖĞRENCİ İKİ", s1: "85", s2: "" },
-        { no: "103", name: "ÖRNEK ÖĞRENCİ ÜÇ", s1: "", s2: "" },
-        { no: "104", name: "ÖRNEK ÖĞRENCİ DÖRT", s1: "", s2: "" },
-        { no: "105", name: "ÖRNEK ÖĞRENCİ BEŞ", s1: "", s2: "" },
-        { no: "106", name: "ÖRNEK ÖĞRENCİ ALTI", s1: "", s2: "" },
-        { no: "6012", name: "ÖRNEK 6000+ ÖĞRENCİ", s1: "", s2: "" }
+        { no: "101", name: "ÖRNEK ÖĞRENCİ BİR", s1: "", s2: "", prj1: "", prf1: "90" },
+        { no: "102", name: "ÖRNEK ÖĞRENCİ İKİ", s1: "85", s2: "", prj1: "", prf1: "85" },
+        { no: "103", name: "ÖRNEK ÖĞRENCİ ÜÇ", s1: "", s2: "", prj1: "", prf1: "95" },
+        { no: "104", name: "ÖRNEK ÖĞRENCİ DÖRT", s1: "", s2: "", prj1: "", prf1: "80" },
+        { no: "105", name: "ÖRNEK ÖĞRENCİ BEŞ", s1: "", s2: "", prj1: "", prf1: "100" },
+        { no: "106", name: "ÖRNEK ÖĞRENCİ ALTI", s1: "", s2: "", prj1: "", prf1: "88" },
+        { no: "6012", name: "ÖRNEK 6000+ ÖĞRENCİ", s1: "", s2: "", prj1: "", prf1: "" }
       ],
       "demo-5o": [
-        { no: "201", name: "DENEME ÖĞRENCİ A", s1: "", s2: "" },
-        { no: "202", name: "DENEME ÖĞRENCİ B", s1: "", s2: "" },
-        { no: "203", name: "DENEME ÖĞRENCİ C", s1: "", s2: "" },
-        { no: "204", name: "DENEME ÖĞRENCİ D", s1: "", s2: "" }
+        { no: "201", name: "DENEME ÖĞRENCİ A", s1: "92", s2: "", prj1: "95", prf1: "90" },
+        { no: "202", name: "DENEME ÖĞRENCİ B", s1: "84", s2: "", prj1: "88", prf1: "85" },
+        { no: "203", name: "DENEME ÖĞRENCİ C", s1: "76", s2: "", prj1: "80", prf1: "80" },
+        { no: "204", name: "DENEME ÖĞRENCİ D", s1: "G", s2: "", prj1: "90", prf1: "75" }
+      ],
+      "demo-7a": [
+        { no: "301", name: "CAN MERT YILMAZ", s1: "88", s2: "90", prj1: "", prf1: "" },
+        { no: "302", name: "ECE NUR DEMİR", s1: "94", s2: "96", prj1: "", prf1: "" },
+        { no: "303", name: "ADA POYRAZ KAYA", s1: "78", s2: "", prj1: "", prf1: "" }
       ]
     };
 
@@ -829,6 +870,8 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       scorePacketsBySlot: { yazili_1: buildDefaultSampleScorePacket() },
       selectedSlots: ["yazili_1"],
       rosterSnapshotsByClass: {},
+      progressByClass: {},
+      crawlState: null,
       lastPulledRecord: null,
       sandboxMutationApplied: false,
     };
@@ -891,8 +934,8 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         <td>\${escapeHtml(r.name)}</td>
         <td class="dataGridActive" align="center"><table><tbody><tr><td>\${openS1 ? \`<input type="text" id="dgListem_txtY1_\${idx}" class="score-inp" value="\${escapeHtml(r.s1)}" />\` : \`<span id="dgListem_lblY1_\${idx}">\${escapeHtml(r.s1)}</span>\`}</td></tr></tbody></table></td>
         <td class="dataGridActive" align="center"><table><tbody><tr><td>\${openS2 ? \`<input type="text" id="dgListem_txtY2_\${idx}" class="score-inp" value="\${escapeHtml(r.s2)}" />\` : \`<span id="dgListem_lblY2_\${idx}">\${escapeHtml(r.s2)}</span>\`}</td></tr></tbody></table></td>
-        <td class="dataGridActive" align="center">\${openPrj1 ? \`<input type="text" id="dgListem_txtPRJ1_\${idx}" class="score-inp" value="" />\` : \`<span id="dgListem_lblPRJ1_\${idx}"></span>\`}</td>
-        <td class="dataGridActive" align="center">\${openPrf1 ? \`<input type="text" id="dgListem_txtPRF1_\${idx}" class="score-inp" value="" />\` : \`<span id="dgListem_lblPRF1_\${idx}"></span>\`}</td>
+        <td class="dataGridActive" align="center">\${openPrj1 ? \`<input type="text" id="dgListem_txtPRJ1_\${idx}" class="score-inp" value="\${escapeHtml(r.prj1 || "")}" />\` : \`<span id="dgListem_lblPRJ1_\${idx}">\${escapeHtml(r.prj1 || "")}</span>\`}</td>
+        <td class="dataGridActive" align="center">\${openPrf1 ? \`<input type="text" id="dgListem_txtPRF1_\${idx}" class="score-inp" value="\${escapeHtml(r.prf1 || "")}" />\` : \`<span id="dgListem_lblPRF1_\${idx}">\${escapeHtml(r.prf1 || "")}</span>\`}</td>
       </tr>\`).join("");
       tbody.innerHTML = headerHtml + bodyHtml;
     }
@@ -939,9 +982,10 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
     function syncLabExtPanels() {
       $("lab-ext-tabs").classList.toggle("hidden", labHelpOpen);
       $("ext-pane-help").classList.toggle("hidden", !labHelpOpen);
-      ["scores", "roster", "settings"].forEach((id) => {
+      ["scores", "roster", "progress", "settings"].forEach((id) => {
         $("ext-pane-" + id).classList.toggle("hidden", labHelpOpen || labActiveExtTab !== id);
       });
+      if (!labHelpOpen && labActiveExtTab === "progress") renderLabProgressMatrix();
     }
     document.querySelectorAll("[data-ext-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
@@ -1122,6 +1166,112 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       if (!res.ok) { out.className = "box warn"; out.textContent = res.error; return; }
       out.className = "box " + (res.totalMismatch > 0 ? "err" : "ok");
       out.innerHTML = \`<strong>Sonuç (\${chosen.map((k) => Core.resolveSlotDef(k).label).join(", ")}):</strong> Doldurulan: <strong>\${res.totalFilled}</strong> · G: <strong>\${res.totalAbsent}</strong> · Dolu Korunan: <strong>\${res.totalSkippedFilled}</strong>\${res.totalSkipped6000Plus > 0 ? \` · 6000+ Muaf: <strong>\${res.totalSkipped6000Plus}</strong>\` : ""} · İsim Uyuşmazlığı: <strong>\${res.totalMismatch}</strong>\`;
+      syncLabCurrentClassProgress(chosen);
+      renderLabProgressMatrix();
+    });
+
+    function syncLabCurrentClassProgress(transferredSlots) {
+      const prog = Core.inspectClassGradeProgressFromPage(getTargetDocument(), {
+        exclude6000Plus: $("lab-chk-exclude-6000").checked,
+        transferredSlots: transferredSlots || [],
+      });
+      if (prog && prog.ok) {
+        labState.progressByClass[prog.classKey] = prog;
+        if (labState.rosterSnapshotsByClass[prog.classKey]) {
+          labState.rosterSnapshotsByClass[prog.classKey].slotProgress = prog.slotProgress;
+        }
+      }
+    }
+
+    function renderLabProgressMatrix() {
+      const targetDoc = getTargetDocument();
+      const info = Core.detectEokulPage(targetDoc);
+      const matrix = Core.buildClassProgressMatrixRows({
+        knownClasses: info.realClasses || [],
+        pulledMap: labState.rosterSnapshotsByClass,
+        progressMap: labState.progressByClass,
+        crawlState: labState.crawlState,
+        activeClassKey: (info.classMeta && info.classMeta.canonicalKey) || "",
+        exclude6000Plus: $("lab-chk-exclude-6000").checked,
+      });
+      const sm = matrix.summary;
+      $("lab-progress-summary").innerHTML = \`<strong>📊 Sınıf Listesi &amp; Not Girişi Durum Tablosu</strong> · <span class="badge b-sky">\${sm.pulledClasses}/\${sm.totalClasses} Liste ✓</span> <span class="badge b-ok">1.Y: \${sm.yazili1Done}/\${sm.totalClasses}</span> <span class="badge b-ok">2.Y: \${sm.yazili2Done}/\${sm.totalClasses}</span> <span class="badge b-ok">Etk: \${sm.etkinlikDone}/\${sm.totalClasses}</span> <span class="badge b-ok">Prj: \${sm.projeDone}/\${sm.totalClasses}</span>\`;
+      const pill = (g) => !g || g.status === "empty"
+        ? '<span class="cell-pill cp-empty">—</span>'
+        : \`<span class="cell-pill \${g.status === "complete" ? "cp-ok" : "cp-part"}" title="\${escapeHtml(g.detailText)}">\${escapeHtml(g.compactLabel)}</span>\`;
+      const rPill = (r) => {
+        const c = r.rosterStatus === "updated" ? "cp-ok" : r.rosterStatus === "changed" ? "cp-part" : r.rosterStatus === "crawling" ? "cp-sky" : "cp-empty";
+        return \`<span class="cell-pill \${c}" title="\${escapeHtml(r.rosterDetail)}">\${escapeHtml(r.rosterLabel)}</span>\`;
+      };
+      $("lab-progress-table").innerHTML = \`<table class="progress-tbl"><thead><tr><th>Sınıf</th><th>Liste</th><th>1.Y</th><th>2.Y</th><th>Etk.</th><th>Prj.</th></tr></thead><tbody>\${matrix.rows.map((r) => \`<tr class="\${r.isCurrentPage ? "row-active" : ""}"><td><strong>\${escapeHtml(r.className)}</strong>\${r.studentCount ? \` <span style="font-size:10px;color:#475569">(\${r.studentCount})</span>\` : ""}</td><td>\${rPill(r)}</td><td>\${pill(r.yazili1)}</td><td>\${pill(r.yazili2)}</td><td>\${pill(r.etkinlik)}</td><td>\${pill(r.proje)}</td></tr>\`).join("")}</tbody></table>\`;
+    }
+
+    async function runLabAutoCrawlAllClasses() {
+      const targetDoc = getTargetDocument();
+      const classes = Core.getRealClassOptions(targetDoc);
+      const lessons = Core.getRealLessonOptions(targetDoc);
+      const classSel = targetDoc.getElementById("ddlSinifiSubesi");
+      const lessonSel = targetDoc.getElementById("ddlDersler");
+      const listBtn = targetDoc.getElementById("btnListele");
+      if (!classSel || classes.length === 0) return;
+
+      const prefLesson = (lessons[0] && lessons[0].label) || "";
+      let crawl = Core.createAutoCrawlState({ classes, preferredLessonName: prefLesson });
+      labState.crawlState = crawl;
+      const statusBox = $("lab-crawl-status");
+      statusBox.classList.remove("hidden");
+
+      for (let i = 0; i < classes.length; i++) {
+        const c = classes[i];
+        statusBox.className = "box warn";
+        statusBox.textContent = \`🤖 Taranıyor (\${i + 1}/\${classes.length}): \${c.shortClassName}…\`;
+        classSel.value = c.value;
+        classSel.dispatchEvent(new Event("change", { bubbles: true }));
+        const chosenL = Core.pickMainLessonOption(Core.getRealLessonOptions(targetDoc), prefLesson);
+        if (lessonSel && chosenL) lessonSel.value = chosenL.value;
+        if (listBtn) listBtn.click();
+        await new Promise((r) => setTimeout(r, 120));
+        const cmp = Core.comparePageRosterWithStored(targetDoc, labState.rosterSnapshotsByClass, {});
+        if (cmp && cmp.ok) {
+          const rec = Object.assign({}, cmp.extracted, {
+            classKey: cmp.classKey,
+            hasChanges: cmp.diff.hasChanges,
+            diffSummary: cmp.diff,
+            missingPreserved: cmp.diff.missingPreserved,
+            newlyAdded: cmp.diff.newlyAdded,
+            mergedNonDestructiveList: cmp.diff.mergedNonDestructiveList,
+          });
+          labState.rosterSnapshotsByClass[cmp.classKey] = rec;
+          syncLabCurrentClassProgress([]);
+          crawl = Core.markAutoCrawlItemResult(crawl, i, {
+            status: "done",
+            studentCount: rec.studentCount,
+            hasChanges: cmp.diff.hasChanges,
+            extractedDateTimeTr: rec.extractedDateTimeTr,
+            lessonName: rec.lessonName,
+          });
+        }
+        labState.crawlState = crawl;
+        renderLabProgressMatrix();
+      }
+      statusBox.className = "box ok";
+      statusBox.textContent = \`✓ Tüm \${classes.length} sınıf tarandı ve Durum tablosunda onaylandı!\`;
+      $("lab-roster-export-row").classList.remove("hidden");
+      labActiveExtTab = "progress";
+      document.querySelectorAll("[data-ext-tab]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-ext-tab") === "progress"));
+      syncLabExtPanels();
+    }
+
+    $("btn-lab-auto-crawl").addEventListener("click", () => void runLabAutoCrawlAllClasses());
+    $("btn-lab-progress-crawl").addEventListener("click", () => void runLabAutoCrawlAllClasses());
+    $("btn-lab-goto-progress").addEventListener("click", () => {
+      labActiveExtTab = "progress";
+      document.querySelectorAll("[data-ext-tab]").forEach((b) => b.classList.toggle("active", b.getAttribute("data-ext-tab") === "progress"));
+      syncLabExtPanels();
+    });
+    $("btn-lab-progress-refresh").addEventListener("click", () => {
+      syncLabCurrentClassProgress([]);
+      renderLabProgressMatrix();
     });
 
     $("btn-lab-activate-slot").addEventListener("click", () => {
@@ -1254,7 +1404,9 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         missBox.classList.add("hidden");
       }
       $("lab-roster-export-row").classList.remove("hidden");
+      syncLabCurrentClassProgress([]);
       refreshLabTopRosterAlert();
+      renderLabProgressMatrix();
     });
 
     $("btn-lab-dl-roster").addEventListener("click", () => {
@@ -1346,8 +1498,10 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       $("btn-lab-pull-roster").click();
       Core.clearRosterDiffHighlights(getTargetDocument());
     } else {
+      syncLabCurrentClassProgress([]);
       refreshLabTopRosterAlert();
     }
+    renderLabProgressMatrix();
     runLabAutoPreviewIfEnabled();
   })();
   </script>

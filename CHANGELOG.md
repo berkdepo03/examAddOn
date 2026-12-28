@@ -2,6 +2,18 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.6.0] - 2026-12-28
+### Otomatik Çoklu Sınıf Listesi Çekme (Ana Branş Gezgini) & e-Okul Şablonlu Durum / Onay Tablosu
+- **ASP.NET PostBack Dayanıklı Otomatik Çoklu Sınıf Gezgini (`createAutoCrawlState`, `pickMainLessonOption`, `content-eokul.js`):**
+  - Öğretmenin e-Okul `#ddlSinifiSubesi` listesindeki tüm gerçek şubeleri (`Seçiniz / Tümü` gibi boş öğeleri atlayarak) tek tıkla sırayla gezer.
+  - Sınıf listesi dersten bağımsız olduğundan her şubede yalnızca öğretmenin seçtiği **ana branş** (veya o sınıftaki ilk geçerli ders) seçilip `#btnListele` çalıştırılır; ara PostBack yenilemelerinde `hoAutoCrawlState` ile kaldığı sınıftan kesintisiz devam eder, istenildiğinde `⏹ Durdur` ile anında durdurulabilir ve 15 dakikalık zaman aşımı koruması taşır.
+  - Hiçbir not hücresini değiştirmez, e-Okul **Kaydet** düğmesine asla basmaz ve eksik öğrencileri silmeden (`NEVER_DELETE_MISSING_STUDENTS`) tüm sınıfları tarih-saat damgasıyla toplar.
+- **Yeni `📊 Durum` Sekmesi & e-Okul Şablonlu İlerleme / Onay Tablosu (`summarizeSlotProgressFromStudents`, `buildClassProgressMatrixRows`):**
+  - Eklentide (hem yüzen panelde hem MV3 popup'ta hem de tek dosya test laboratuvarında) `Sınıf | Liste | 1.Y | 2.Y | Etk. | Prj.` sütunlu özet tablo eklendi.
+  - Güncellenen sınıf listeleri (`✓ Güncel` / `✓ +X/-Y`) ve e-Okul'da girilen veya eklentiyle aktarılan notlar (`1. Yazılı`, `2. Yazılı`, `Sınıf Etkinliği / Ders Et.Kat.`, `Proje`) `6000+` muafiyeti gözetilerek `✓` / `◐` / `—` rozetleriyle anlık onaylanır; sınıf adına tıklayarak o şubeye doğrudan geçilebilir.
+- **Violentmonkey & Tek Dosya Laboratuvarı Senkronizasyonu (`scripts/build.mjs`):**
+  - `userscript/examAddOn.user.js` içine `hoAutoCrawlState` ve `hoClassProgressByClass` kalıcı `GM_*` depolama anahtarları eklendi; tek dosya HTML test laboratuvarına 3 örnek sınıf ve canlı otomatik çoklu sınıf tarama simülasyonu eklendi.
+
 ## [1.5.2] - 2026-12-28
 ### Okul Numarası Öncelikli Bütüncül Ad-Soyad Benzerliği & Bitişik Çift Ön Ad Toleransı
 - **Bitişik Çift Ön Adlarda Yanlış "İsim Uyuşmadı" Engellemesi Giderildi (`evaluateNameMatchForSameNumber`, `areNamesCompatible`):**

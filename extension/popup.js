@@ -1,8 +1,8 @@
 /*
- * Hızlı Oku ↔ e-Okul Popup Denetleyicisi (popup.js) — examAddOn v1.5.0
+ * Hızlı Oku ↔ e-Okul Popup Denetleyicisi (popup.js) — examAddOn v1.6.0
  * - Chrome, Edge ve Firefox (browser.* / chrome.*) uyumlu Promise sarmalayıcı kullanır.
- * - 3 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · ⚙️ Ayarlar) + başlıkta "?" Yardım/Sürüm görünümü.
- * - Ayarlar `hoUserSettings` ile kalıcı olarak saklanır ve açık e-Okul sekmelerine anında iletilir.
+ * - 4 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · 📊 Durum · ⚙️ Ayarlar) + başlıkta "?" Yardım/Sürüm görünümü.
+ * - Çoklu sınıf otomatik tarama + e-Okul şablonlu Sınıf & Not Girişi Durum Tablosu.
  */
 (function initPopup() {
   "use strict";
@@ -17,7 +17,7 @@
 
   const state = {
     activeTab: null,
-    currentPane: "scores", // "scores" | "roster" | "settings"
+    currentPane: "scores", // "scores" | "roster" | "progress" | "settings"
     helpOpen: false,
     settings: Core ? Core.normalizeUserSettings() : {
       autoPullRoster: true,
@@ -34,6 +34,9 @@
     scorePacketsBySlot: {},
     selectedSlots: ["yazili_1"],
     pulledMap: {},
+    progressMap: {},
+    crawlState: null,
+    preferredCrawlLesson: "",
     lastDiff: null,
   };
 
@@ -195,7 +198,7 @@
     if (nav) nav.classList.toggle("hidden", state.helpOpen);
     if (helpBtn) helpBtn.classList.toggle("active", state.helpOpen);
 
-    ["scores", "roster", "settings"].forEach((p) => {
+    ["scores", "roster", "progress", "settings"].forEach((p) => {
       const el = $(`pane-${p}`);
       if (el) el.classList.toggle("hidden", state.helpOpen || state.currentPane !== p);
     });
@@ -462,6 +465,232 @@
     } else {
       stagedCard.classList.add("hidden");
     }
+
+    renderAutoCrawlAndProgressUI();
+  }
+
+  function renderSlotPillHtml(groupObj) {
+    if (!groupObj || groupObj.status === "empty") {
+      return `<span class="cell-pill cp-empty" title="${escapeHtml((groupObj && groupObj.detailText) || "Henüz giriş yok")}">—</span>`;
+    }
+    const cls = groupObj.status === "complete" ? "cp-ok" : "cp-part";
+    return `<span class="cell-pill ${cls}" title="${escapeHtml(groupObj.detailText)}">${escapeHtml(groupObj.compactLabel)}</span>`;
+  }
+
+  function renderRosterPillHtml(row) {
+    let cls = "cp-empty";
+    if (row.rosterStatus === "updated") cls = "cp-ok";
+    else if (row.rosterStatus === "changed") cls = "cp-part";
+    else if (row.rosterStatus === "crawling") cls = "cp-sky";
+    else if (row.rosterStatus === "error") cls = "cp-err";
+    else if (row.rosterStatus === "skipped") cls = "cp-part";
+    return `<span class="cell-pill ${cls}" title="${escapeHtml(row.rosterDetail)}">${escapeHtml(row.rosterLabel)}</span>`;
+  }
+
+  function renderAutoCrawlAndProgressUI() {
+    if (!Core) return;
+    const info = state.eokulInfo;
+    const realClasses =
+      (info && Array.isArray(info.realClasses) && info.realClasses) || [];
+    const availableLessons =
+      (info && Array.isArray(info.availableLessons) && info.availableLessons) || [];
+    const crawl = state.crawlState;
+    const isCrawlActive = Boolean(crawl && crawl.active && !Core.isAutoCrawlStateStale(crawl));
+    const crawlTotal = crawl && Array.isArray(crawl.queue) ? crawl.queue.length : 0;
+    const crawlDone = crawl
+      ? (crawl.completedCount || 0) + (crawl.skippedCount || 0) + (crawl.errorCount || 0)
+      : 0;
+    const crawlPct = crawlTotal > 0 ? Math.min(100, Math.round((crawlDone / crawlTotal) * 100)) : 0;
+    const crawlCur = isCrawlActive && crawl.queue[crawl.currentIndex] ? crawl.queue[crawl.currentIndex] : null;
+
+    const liveBanner = $("crawl-live-banner");
+    if (liveBanner) {
+      if (isCrawlActive && !state.helpOpen) {
+        liveBanner.classList.remove("hidden");
+        liveBanner.innerHTML = `
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px">
+            <strong>🤖 Otomatik Sınıf Taraması: ${Math.min(crawlTotal, crawlDone + 1)} / ${crawlTotal}</strong>
+            <button type="button" id="btn-stop-crawl-banner" class="btn btn-danger" style="flex:0 0 auto;padding:3px 8px;font-size:10.5px">⏹ Durdur</button>
+          </div>
+          <div style="font-size:11px;margin-top:3px">Şu an: <strong>${escapeHtml((crawlCur && crawlCur.shortClassName) || "…")}</strong> · Ana Branş: <strong>${escapeHtml(crawl.preferredLessonName || "İlk Ders")}</strong></div>
+          <div class="crawl-bar-track"><div class="crawl-bar-fill" style="width:${crawlPct}%"></div></div>
+        `;
+        const sb = $("btn-stop-crawl-banner");
+        if (sb) sb.addEventListener("click", () => void stopAutoCrawlFromPopup());
+      } else {
+        liveBanner.classList.add("hidden");
+        liveBanner.innerHTML = "";
+      }
+    }
+
+    const titleEl = $("auto-crawl-title");
+    if (titleEl) {
+      titleEl.textContent = `🤖 Tüm Sınıfları Otomatik Gezerek Liste Çek (${realClasses.length} Sınıf)`;
+    }
+
+    const selLesson = $("sel-crawl-lesson");
+    if (selLesson) {
+      if (!state.preferredCrawlLesson) {
+        state.preferredCrawlLesson =
+          (crawl && crawl.preferredLessonName) ||
+          (info && info.lessonName) ||
+          (availableLessons[0] && availableLessons[0].label) ||
+          "";
+      }
+      if (availableLessons.length > 0) {
+        selLesson.innerHTML = availableLessons
+          .map(
+            (l) =>
+              `<option value="${escapeHtml(l.label)}" ${l.label === state.preferredCrawlLesson ? "selected" : ""}>${escapeHtml(l.label)}</option>`
+          )
+          .join("");
+      } else {
+        selLesson.innerHTML = `<option value="${escapeHtml(state.preferredCrawlLesson)}">${escapeHtml(state.preferredCrawlLesson || "e-Okul sayfasındaki ilk geçerli ders")}</option>`;
+      }
+      selLesson.disabled = isCrawlActive;
+    }
+
+    const startBtn = $("btn-start-auto-crawl");
+    const stopBtn = $("btn-stop-auto-crawl");
+    if (startBtn && stopBtn) {
+      startBtn.classList.toggle("hidden", isCrawlActive);
+      stopBtn.classList.toggle("hidden", !isCrawlActive);
+      startBtn.disabled = !(info && info.isEokulLike && realClasses.length > 0);
+      startBtn.textContent = `🤖 Tüm Sınıfları Otomatik Gez & Çek (${realClasses.length} Sınıf)`;
+      stopBtn.textContent = `⏹ Taramayı Durdur (${crawlDone}/${crawlTotal})`;
+    }
+
+    const matrix = Core.buildClassProgressMatrixRows({
+      knownClasses: realClasses,
+      pulledMap: state.pulledMap,
+      progressMap: state.progressMap,
+      crawlState: state.crawlState,
+      activeClassKey: (info && info.classMeta && info.classMeta.canonicalKey) || "",
+      exclude6000Plus: state.settings.exclude6000Plus,
+    });
+
+    const openProgBtn = $("btn-open-progress-from-roster");
+    if (openProgBtn) {
+      openProgBtn.textContent = `📊 Durum (${matrix.summary.pulledClasses}/${matrix.summary.totalClasses})`;
+    }
+
+    const pStartBtn = $("btn-progress-start-crawl");
+    const pStopBtn = $("btn-progress-stop-crawl");
+    if (pStartBtn && pStopBtn) {
+      pStartBtn.classList.toggle("hidden", isCrawlActive);
+      pStopBtn.classList.toggle("hidden", !isCrawlActive);
+      pStartBtn.disabled = !(info && info.isEokulLike && realClasses.length > 0);
+      pStartBtn.textContent = `🤖 Tüm Sınıfları Otomatik Tara (${realClasses.length})`;
+    }
+    if ($("btn-progress-refresh")) {
+      $("btn-progress-refresh").disabled = !(info && info.hasTable);
+    }
+
+    const sumBox = $("progress-summary-box");
+    if (sumBox) {
+      const sm = matrix.summary;
+      sumBox.innerHTML = `
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
+          <strong>📊 Sınıf Listesi &amp; Not Girişi Durum Tablosu</strong>
+          <span class="chip" style="background:#0369a1;color:#ffffff">${sm.pulledClasses}/${sm.totalClasses} Liste ✓</span>
+        </div>
+        <div class="chips" style="margin-top:5px">
+          <span class="chip" style="background:${sm.yazili1Done > 0 ? "#047857" : "#e2e8f0"};color:${sm.yazili1Done > 0 ? "#ffffff" : "#0f172a"}">1. Yazılı: ${sm.yazili1Done}/${sm.totalClasses}</span>
+          <span class="chip" style="background:${sm.yazili2Done > 0 ? "#047857" : "#e2e8f0"};color:${sm.yazili2Done > 0 ? "#ffffff" : "#0f172a"}">2. Yazılı: ${sm.yazili2Done}/${sm.totalClasses}</span>
+          <span class="chip" style="background:${sm.etkinlikDone > 0 ? "#047857" : "#e2e8f0"};color:${sm.etkinlikDone > 0 ? "#ffffff" : "#0f172a"}">Etkinlik: ${sm.etkinlikDone}/${sm.totalClasses}</span>
+          <span class="chip" style="background:${sm.projeDone > 0 ? "#047857" : "#e2e8f0"};color:${sm.projeDone > 0 ? "#ffffff" : "#0f172a"}">Proje: ${sm.projeDone}/${sm.totalClasses}</span>
+        </div>
+      `;
+    }
+
+    const tblWrap = $("progress-table-wrap");
+    if (tblWrap) {
+      if (matrix.rows.length === 0) {
+        tblWrap.innerHTML = `<div style="padding:10px;font-size:11.5px;color:#334155">Henüz taranmış sınıf bulunmuyor. e-Okul not girişi sayfasında <strong>🤖 Tüm Sınıfları Otomatik Tara</strong> düğmesine basarak tüm şubelerinizi tek seferde tarayabilirsiniz.</div>`;
+      } else {
+        tblWrap.innerHTML = `
+          <table class="progress-tbl" aria-label="Sınıf ve Not Girişi Durum Tablosu">
+            <thead>
+              <tr>
+                <th>Sınıf</th>
+                <th>Liste</th>
+                <th title="1. Yazılı Sınav">1.Y</th>
+                <th title="2. Yazılı Sınav">2.Y</th>
+                <th title="Ders Etkinliklerine Katılım">Etk.</th>
+                <th title="Proje">Prj.</th>
+              </tr>
+            </thead>
+            <tbody>
+              ${matrix.rows
+                .map((row) => {
+                  const titleText = [
+                    row.className,
+                    row.studentCount ? `${row.studentCount} öğr.` : "",
+                    row.lessonName || "",
+                    row.extractedDateTimeTr ? `Son kontrol: ${row.extractedDateTimeTr}` : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  return `<tr class="${row.isCurrentPage ? "row-active" : ""}">
+                    <td title="${escapeHtml(titleText)}">
+                      ${
+                        row.optionValue && !isCrawlActive
+                          ? `<button type="button" class="cls-jump-btn" data-popup-jump-class="${escapeHtml(row.optionValue)}">${escapeHtml(row.className)}</button>`
+                          : `<strong>${escapeHtml(row.className)}</strong>`
+                      }${row.studentCount ? `<div style="font-size:9px;color:#475569">${row.studentCount} öğr.</div>` : ""}
+                    </td>
+                    <td>${renderRosterPillHtml(row)}</td>
+                    <td>${renderSlotPillHtml(row.yazili1)}</td>
+                    <td>${renderSlotPillHtml(row.yazili2)}</td>
+                    <td>${renderSlotPillHtml(row.etkinlik)}</td>
+                    <td>${renderSlotPillHtml(row.proje)}</td>
+                  </tr>`;
+                })
+                .join("")}
+            </tbody>
+          </table>
+        `;
+        tblWrap.querySelectorAll("[data-popup-jump-class]").forEach((btn) => {
+          btn.addEventListener("click", async () => {
+            if (!state.activeTab) return;
+            const val = btn.getAttribute("data-popup-jump-class");
+            if (!val) return;
+            await sendTabMessage(state.activeTab.id, {
+              type: "EOKUL_SWITCH_CLASS",
+              optionValue: val,
+            });
+            setTimeout(() => void refreshState(), 900);
+          });
+        });
+      }
+    }
+  }
+
+  async function startAutoCrawlFromPopup() {
+    if (!state.activeTab) return;
+    const lesson = ($("sel-crawl-lesson") && $("sel-crawl-lesson").value) || state.preferredCrawlLesson;
+    const res = await sendTabMessage(state.activeTab.id, {
+      type: "EOKUL_START_AUTO_CRAWL",
+      preferredLessonName: lesson,
+    });
+    if (res && res.ok) {
+      state.crawlState = res.crawlState;
+      switchPane("progress");
+      showGlobalMsg("Otomatik sınıf taraması başlatıldı. İlerlemeyi buradan veya e-Okul panelinden takip edebilirsiniz.", "ok");
+      renderUI();
+    } else {
+      showGlobalMsg((res && res.error) || "Otomatik tarama başlatılamadı.", "err");
+    }
+  }
+
+  async function stopAutoCrawlFromPopup() {
+    if (!state.activeTab) return;
+    const res = await sendTabMessage(state.activeTab.id, {
+      type: "EOKUL_STOP_AUTO_CRAWL",
+    });
+    if (res && res.crawlState) state.crawlState = res.crawlState;
+    showGlobalMsg("Otomatik sınıf taraması durduruldu.", "warn");
+    renderUI();
   }
 
   async function findHizliOkuTab() {
@@ -486,6 +715,8 @@
       "hoScorePacket",
       "hoScorePacketsBySlot",
       "hoPulledRostersByClass",
+      "hoClassProgressByClass",
+      "hoAutoCrawlState",
     ]);
     if (Core) {
       state.settings = Core.normalizeUserSettings(stored.hoUserSettings);
@@ -505,6 +736,8 @@
       }
     }
     state.pulledMap = stored.hoPulledRostersByClass || {};
+    state.progressMap = stored.hoClassProgressByClass || {};
+    state.crawlState = stored.hoAutoCrawlState || null;
 
     if (state.activeTab && state.activeTab.id) {
       const res = await sendTabMessage(state.activeTab.id, {
@@ -536,6 +769,39 @@
   });
   $("btn-scores-open-settings").addEventListener("click", () => switchPane("settings"));
   $("btn-roster-open-settings").addEventListener("click", () => switchPane("settings"));
+  if ($("btn-open-progress-from-roster")) {
+    $("btn-open-progress-from-roster").addEventListener("click", () => switchPane("progress"));
+  }
+  if ($("sel-crawl-lesson")) {
+    $("sel-crawl-lesson").addEventListener("change", (e) => {
+      state.preferredCrawlLesson = e.target.value;
+    });
+  }
+  if ($("btn-start-auto-crawl")) {
+    $("btn-start-auto-crawl").addEventListener("click", () => void startAutoCrawlFromPopup());
+  }
+  if ($("btn-stop-auto-crawl")) {
+    $("btn-stop-auto-crawl").addEventListener("click", () => void stopAutoCrawlFromPopup());
+  }
+  if ($("btn-progress-start-crawl")) {
+    $("btn-progress-start-crawl").addEventListener("click", () => void startAutoCrawlFromPopup());
+  }
+  if ($("btn-progress-stop-crawl")) {
+    $("btn-progress-stop-crawl").addEventListener("click", () => void stopAutoCrawlFromPopup());
+  }
+  if ($("btn-progress-refresh")) {
+    $("btn-progress-refresh").addEventListener("click", async () => {
+      if (!state.activeTab) return;
+      const res = await sendTabMessage(state.activeTab.id, { type: "EOKUL_REFRESH_PROGRESS" });
+      if (res && res.ok) {
+        state.progressMap[res.classKey] = res;
+        showGlobalMsg(`${res.className} not giriş durumu güncellendi.`, "ok");
+        renderUI();
+      } else {
+        showGlobalMsg((res && res.error) || "Not durumu okunamadı.", "err");
+      }
+    });
+  }
 
   // Ayarlar sekmesi
   $("set-auto-pull-roster").addEventListener("change", (e) => {
@@ -863,9 +1129,13 @@
   });
   $("btn-confirm-clear-roster").addEventListener("click", async () => {
     state.pulledMap = {};
+    state.progressMap = {};
+    state.crawlState = null;
     state.lastRosterResult = null;
     await storageSet({
       hoPulledRostersByClass: {},
+      hoClassProgressByClass: {},
+      hoAutoCrawlState: null,
       hoLastPulledRoster: null,
       hoPendingRosterPush: null,
     });
@@ -875,6 +1145,26 @@
     showGlobalMsg("Eklenti geçici sınıf listesi önbelleği temizlendi.", "ok");
     renderUI();
   });
+
+  if (extApi && extApi.storage && extApi.storage.onChanged) {
+    extApi.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      let dirty = false;
+      if (changes.hoPulledRostersByClass) {
+        state.pulledMap = changes.hoPulledRostersByClass.newValue || {};
+        dirty = true;
+      }
+      if (changes.hoClassProgressByClass) {
+        state.progressMap = changes.hoClassProgressByClass.newValue || {};
+        dirty = true;
+      }
+      if (changes.hoAutoCrawlState) {
+        state.crawlState = changes.hoAutoCrawlState.newValue || null;
+        dirty = true;
+      }
+      if (dirty) renderUI();
+    });
+  }
 
   void refreshState();
 })();

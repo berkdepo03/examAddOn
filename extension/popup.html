@@ -21,10 +21,12 @@
   <nav id="main-tabs-nav" class="tabs" role="tablist">
     <button type="button" class="tab active" data-tab="scores"><span>📝</span><span>Not Aktar</span></button>
     <button type="button" class="tab" data-tab="roster"><span>👥</span><span>Liste Çek</span></button>
+    <button type="button" class="tab" data-tab="progress"><span>📊</span><span>Durum</span></button>
     <button type="button" class="tab" data-tab="settings"><span>⚙️</span><span>Ayarlar</span></button>
   </nav>
 
   <main class="body">
+    <div id="crawl-live-banner" class="box warn hidden" style="margin-bottom:8px"></div>
     <div id="roster-top-banner" class="box hidden" style="margin-bottom:8px"></div>
     <div id="global-msg" class="box hidden" style="margin-bottom:8px"></div>
 
@@ -89,6 +91,22 @@
         <button type="button" id="btn-roster-open-settings" class="btn" style="flex:0 0 auto;padding:3px 7px;font-size:10.5px">⚙️ Ayarlar</button>
       </div>
 
+      <div class="box ok" id="auto-crawl-card">
+        <strong id="auto-crawl-title">🤖 Tüm Sınıfları Otomatik Gezerek Liste Çek</strong>
+        <div style="font-size:11px;margin-top:3px">
+          Sınıf/şube listesindeki tüm sınıfları tek tek gezer, her sınıfta yalnızca <strong>ana branşı</strong> seçip <em>Listele</em> yapar, öğrenci listesini kayıpsız çeker ve mevcut not durumlarını <strong>📊 Durum</strong> tablosunda onaylar.
+        </div>
+        <label class="field" style="margin-top:6px">
+          <span>Ana Branş / Ders (Sınıf listesi için tek ders yeterlidir)</span>
+          <select id="sel-crawl-lesson"></select>
+        </label>
+        <div class="btn-row" style="margin-top:7px">
+          <button type="button" id="btn-start-auto-crawl" class="btn btn-primary">🤖 Tüm Sınıfları Otomatik Gez &amp; Çek</button>
+          <button type="button" id="btn-stop-auto-crawl" class="btn btn-danger hidden">⏹ Taramayı Durdur</button>
+          <button type="button" id="btn-open-progress-from-roster" class="btn btn-sky" style="flex:0 1 auto">📊 Durum</button>
+        </div>
+      </div>
+
       <div class="box">
         <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki listede olup yeni listede bulunmayan öğrenciler <strong>ASLA silinmez</strong>, yeni gelen ve listeden çıkan öğrenciler hem burada hem e-Okul sayfasında işaretlenir.
       </div>
@@ -124,7 +142,21 @@
       </div>
     </section>
 
-    <!-- SEKME 3: AYARLAR -->
+    <!-- SEKME 3: SINIF & NOT GİRİŞİ DURUM TABLOSU -->
+    <section id="pane-progress" class="pane hidden">
+      <div id="progress-summary-box" class="box ok"></div>
+      <div id="progress-table-wrap" class="progress-wrap"></div>
+      <div style="font-size:10.5px;color:#334155;line-height:1.38">
+        <strong>İşaretler:</strong> <span class="cell-pill cp-ok">✓</span> Tamamlandı/Güncel · <span class="cell-pill cp-part">◐</span> Kısmi Giriş / Değişiklik · <span class="cell-pill cp-empty">—</span> Giriş Yok · Sınıf adına tıklayarak o şubeye geçebilirsiniz.
+      </div>
+      <div class="btn-row">
+        <button type="button" id="btn-progress-start-crawl" class="btn btn-primary">🤖 Tüm Sınıfları Otomatik Tara</button>
+        <button type="button" id="btn-progress-stop-crawl" class="btn btn-danger hidden">⏹ Taramayı Durdur</button>
+        <button type="button" id="btn-progress-refresh" class="btn btn-sky">↻ Bu Sınıfı Yenile</button>
+      </div>
+    </section>
+
+    <!-- SEKME 4: AYARLAR -->
     <section id="pane-settings" class="pane hidden">
       <div class="box">
         <strong>⚙️ Otomasyon Tercihleri</strong>
@@ -180,7 +212,8 @@
         <strong>📘 Hızlı Kullanım Rehberi:</strong>
         <ol class="guide-list">
           <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya indirdiğiniz not dosyasını yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden gösterilir; puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek veya toplu aktarıp e-Okul'daki <strong>Kaydet</strong> düğmesine manuel basın.</li>
-          <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa her sınıf açılışında liste tarih-saat ile kaydedilir ve değişiklikler (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir. Eksik öğrenciler asla silinmez.</li>
+          <li><strong>👥 Liste Çek:</strong> Tek sınıfta anlık çekim yapabilir veya <em>🤖 Tüm Sınıfları Otomatik Gez &amp; Çek</em> ile tüm şubelerinizin listesini ana branş üzerinden kendiliğinden gezdirip kayıpsız toplayabilirsiniz. Eksik öğrenciler asla silinmez.</li>
+          <li><strong>📊 Durum:</strong> e-Okul şablonuna uygun tabloda (<code>Sınıf · Liste · 1.Y · 2.Y · Etkinlik · Proje</code>) güncellenen sınıf listelerini ve girilen notları tek bakışta takip edebilirsiniz.</li>
           <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci muafiyeti ve dolu kutu korumasını dilediğiniz an değiştirebilirsiniz.</li>
         </ol>
       </div>

@@ -1100,4 +1100,151 @@ test("22. e-Okul not aktarımında okul no zorunlu anahtardır: bitişik ön ad 
   assert.equal(rMissingNoTarget.inp.value, "", "404 eksik okul numarası nedeniyle ASLA yazılmamalı");
 });
 
+test("23. Otomatik çoklu sınıf gezgini: placeholder filtreleme, ana branş seçimi ve FSM geçişleri (v1.6.0)", () => {
+  const mockDoc = {
+    getElementById(id) {
+      if (id === "ddlSinifiSubesi") {
+        return {
+          tagName: "SELECT",
+          value: "c1",
+          options: [
+            { value: "-1", textContent: "Seçiniz" },
+            { value: "c1", textContent: "6. Sınıf / E Şubesi" },
+            { value: "c2", textContent: "5. Sınıf / O Şubesi" },
+            { value: "c2dup", textContent: "5. Sınıf / O Şubesi" },
+            { value: "0", textContent: "Tümü" },
+          ],
+        };
+      }
+      if (id === "ddlDersler") {
+        return {
+          tagName: "SELECT",
+          value: "609",
+          options: [
+            { value: "0", textContent: "Seçiniz" },
+            { value: "610", textContent: "SEÇMELİ ROBOTİK KODLAMA" },
+            { value: "609", textContent: "BİLİŞİM TEKNOLOJİLERİ VE YAZILIM" },
+          ],
+        };
+      }
+      return null;
+    },
+  };
+
+  const realClasses = Core.getRealClassOptions(mockDoc);
+  assert.equal(realClasses.length, 2, "Placeholder ve tekrar eden sınıf elenmeli");
+  assert.equal(realClasses[0].shortClassName, "6-E");
+  assert.equal(realClasses[1].shortClassName, "5-O");
+
+  const realLessons = Core.getRealLessonOptions(mockDoc);
+  assert.equal(realLessons.length, 2);
+
+  // Ana branş tam eşleşme önceliği
+  const pickedExact = Core.pickMainLessonOption(realLessons, "BİLİŞİM TEKNOLOJİLERİ VE YAZILIM");
+  assert.equal(pickedExact.value, "609");
+
+  // Anahtar kelime eşleşmesi
+  const pickedKeyword = Core.pickMainLessonOption(realLessons, "BİLİŞİM");
+  assert.equal(pickedKeyword.value, "609");
+
+  // İlgili sınıfta ana branş yoksa ilk gerçek dersi seçmeli (sınıf listesi dersten bağımsızdır)
+  const pickedFallback = Core.pickMainLessonOption(realLessons, "MATEMATİK");
+  assert.equal(pickedFallback.value, "610");
+
+  // FSM yaşam döngüsü testi
+  let crawl = Core.createAutoCrawlState({
+    classes: realClasses,
+    preferredLessonName: "BİLİŞİM TEKNOLOJİLERİ VE YAZILIM",
+  });
+  assert.equal(crawl.active, true);
+  assert.equal(crawl.queue.length, 2);
+  assert.equal(crawl.phase, "select_class");
+  assert.equal(Core.isAutoCrawlStateStale(crawl, Date.now()), false);
+  assert.equal(Core.isAutoCrawlStateStale(crawl, Date.now() + 20 * 60 * 1000), true);
+
+  crawl = Core.markAutoCrawlItemResult(crawl, 0, {
+    status: "done",
+    studentCount: 34,
+    hasChanges: false,
+    extractedDateTimeTr: "28.12.2026 23:35",
+  });
+  assert.equal(crawl.active, true);
+  assert.equal(crawl.completedCount, 1);
+  assert.equal(crawl.currentIndex, 1);
+
+  crawl = Core.markAutoCrawlItemResult(crawl, 1, {
+    status: "done",
+    studentCount: 31,
+    hasChanges: true,
+    newCount: 1,
+    extractedDateTimeTr: "28.12.2026 23:36",
+  });
+  assert.equal(crawl.active, false);
+  assert.equal(crawl.phase, "finished");
+  assert.equal(crawl.completedCount, 2);
+  assert.equal(crawl.changedCount, 1);
+});
+
+test("24. e-Okul şablonlu Sınıf & Not Girişi Durum Tablosu (1.Y, 2.Y, Etkinlik, Proje + 6000+ muafiyeti)", () => {
+  const sampleStudents = [
+    { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", existingScores: { yazili_1: "90", perf_1: "95", proje_1: "100" } },
+    { schoolNumber: "102", fullName: "ÖRNEK ÖĞRENCİ İKİ", existingScores: { yazili_1: "G", perf_1: "85" } },
+    { schoolNumber: "6012", fullName: "ÖRNEK 6000+ ÖĞRENCİ", existingScores: {} },
+  ];
+
+  // 6000+ muaf açıkken 2/2 uygun öğrenci girildiği için 1. Yazılı ve 1. Etkinlik "complete", Proje 1/2 "partial" olmalı
+  const prog = Core.summarizeSlotProgressFromStudents(sampleStudents, { exclude6000Plus: true });
+  assert.equal(prog.eligibleCount, 2);
+  assert.equal(prog.excluded6000Count, 1);
+  assert.equal(prog.groups.yazili1.status, "complete");
+  assert.equal(prog.groups.yazili1.compactLabel, "✓ 2/2");
+  assert.equal(prog.groups.yazili2.status, "empty");
+  assert.equal(prog.groups.etkinlik.status, "complete");
+  assert.equal(prog.groups.proje.status, "partial");
+  assert.equal(prog.groups.proje.compactLabel, "◐ 1/2");
+
+  const matrix = Core.buildClassProgressMatrixRows({
+    knownClasses: [
+      { value: "c1", shortClassName: "5-A", canonicalKey: "5-a" },
+      { value: "c2", shortClassName: "6-E", canonicalKey: "6-e" },
+    ],
+    pulledMap: {
+      "6-e": {
+        className: "6-E",
+        studentCount: 3,
+        extractedDateTimeTr: "28.12.2026 23:36",
+        hasChanges: false,
+        slotProgress: prog,
+      },
+    },
+    progressMap: {},
+    activeClassKey: "6-e",
+  });
+
+  assert.equal(matrix.summary.totalClasses, 2);
+  assert.equal(matrix.summary.pulledClasses, 1);
+  assert.equal(matrix.summary.yazili1Done, 1);
+  assert.equal(matrix.summary.etkinlikDone, 1);
+  assert.equal(matrix.summary.projeDone, 0);
+  const row5a = matrix.rows.find((r) => r.classKey === "5-a");
+  const row6e = matrix.rows.find((r) => r.classKey === "6-e");
+  assert.equal(row5a.rosterStatus, "pending");
+  assert.equal(row6e.rosterStatus, "updated");
+  assert.equal(row6e.yazili1.status, "complete");
+
+  // Popup, Userscript ve Tek Dosya HTML'de Durum sekmesi ve kalıcı crawl anahtarları mevcut olmalı
+  const popupHtml = fs.readFileSync(path.join(PROJECT_ROOT, "extension", "popup.html"), "utf8");
+  assert.match(popupHtml, /data-tab="progress".*Durum/);
+  assert.match(popupHtml, /id="btn-start-auto-crawl"/);
+
+  const usSrc = fs.readFileSync(path.join(PROJECT_ROOT, "userscript", "examAddOn.user.js"), "utf8");
+  assert.match(usSrc, /"hoAutoCrawlState"/);
+  assert.match(usSrc, /"hoClassProgressByClass"/);
+  assert.match(usSrc, /ho-start-crawl-btn/);
+
+  const htmlSrc = fs.readFileSync(path.join(PROJECT_ROOT, "standalone", "examAddOn-tek-dosya.html"), "utf8");
+  assert.match(htmlSrc, /btn-lab-auto-crawl/);
+  assert.match(htmlSrc, /data-ext-tab="progress"/);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);
