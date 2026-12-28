@@ -30,18 +30,18 @@
 
     <!-- SEKME 1: NOT AKTAR -->
     <section id="pane-scores" class="pane">
-      <div id="score-packet-box" class="box warn">
-        Henüz puan paketi yüklenmedi. Hızlı Oku sekmesinden doğrudan çekin veya versiyonlu JSON yükleyin.
+      <div id="score-packet-box" class="box">
+        Henüz not yüklenmedi. Hızlı Oku sekmesinden doğrudan çekin veya indirdiğiniz not dosyasını yükleyin.
       </div>
 
       <div class="btn-row">
         <button type="button" id="btn-pull-from-site" class="btn btn-sky">🔄 Hızlı Oku'dan Canlı Çek</button>
-        <button type="button" id="btn-upload-score-json" class="btn">📂 JSON Yükle</button>
+        <button type="button" id="btn-upload-score-json" class="btn">📂 Not Dosyası Yükle</button>
         <input type="file" id="input-score-json" accept=".json,application/json" class="hidden" />
       </div>
 
       <label class="field">
-        <span>Aktif / Eklenecek Veri Türü (e-Okul Sütunu)</span>
+        <span>Not Sütunu Seçimi (e-Okul Alanı)</span>
         <select id="sel-slot">
           <option value="yazili_1">1. Sınav (chkS1)</option>
           <option value="yazili_2">2. Sınav (chkS2)</option>
@@ -55,7 +55,7 @@
       </label>
 
       <div id="loaded-slots-box" class="box hidden">
-        <div class="strong" style="margin-bottom:4px">Sayfada Gösterilecek / Aktarılacak Veri Türleri:</div>
+        <div class="strong" style="margin-bottom:4px">Sayfada Gösterilecek / Aktarılacak Not Alanları:</div>
         <div id="loaded-slots-chips" class="chips"></div>
       </div>
 
@@ -109,7 +109,7 @@
         <div id="staged-rosters-chips" class="chips"></div>
         <div class="btn-row" style="margin-top:8px">
           <button type="button" id="btn-push-roster-site" class="btn btn-primary">Hızlı Oku'ya Direkt Aktar</button>
-          <button type="button" id="btn-download-roster-json" class="btn">Liste JSON İndir</button>
+          <button type="button" id="btn-download-roster-json" class="btn">💾 Sınıf Listesini İndir</button>
         </div>
         <div id="clear-cache-confirm" class="box warn hidden" style="margin-top:8px">
           <div>Eklentideki geçici sınıf listesi önbelleği temizlenecek (Hızlı Oku ve e-Okul verileri etkilenmez). Onaylıyor musunuz?</div>
@@ -179,7 +179,7 @@
       <div class="box ok">
         <strong>📘 Hızlı Kullanım Rehberi:</strong>
         <ol class="guide-list">
-          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya JSON yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden gösterilir; puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek veya toplu aktarıp e-Okul'daki <strong>Kaydet</strong> düğmesine manuel basın.</li>
+          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya indirdiğiniz not dosyasını yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden gösterilir; puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek veya toplu aktarıp e-Okul'daki <strong>Kaydet</strong> düğmesine manuel basın.</li>
           <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa her sınıf açılışında liste tarih-saat ile kaydedilir ve değişiklikler (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir. Eksik öğrenciler asla silinmez.</li>
           <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci muafiyeti ve dolu kutu korumasını dilediğiniz an değiştirebilirsiniz.</li>
         </ol>

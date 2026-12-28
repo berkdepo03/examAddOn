@@ -720,4 +720,137 @@ test("19. 3 simgeli sekme (Not Aktar · Liste Çek · Ayarlar), ? yardım/sürü
   assert.match(usSrc, /ho-set-auto-preview/);
 });
 
+test("20. Sınıfa ait not yoksa sade bilgilendirme gösterilir (Sınıf Uyuşmazlığı, JSON jargonu ve yönlendirme yok)", () => {
+  function mkEl(tag, text = "") {
+    return {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      className: "",
+      style: {},
+      dataset: {},
+      attrs: {},
+      children: [],
+      parentNode: null,
+      ownerDocument: null,
+      _text: text,
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      set innerHTML(v) {
+        this._text = String(v);
+      },
+      get innerHTML() {
+        return this._text;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      getAttribute(k) {
+        return this.attrs[k] ?? null;
+      },
+      appendChild(ch) {
+        ch.parentNode = this;
+        ch.ownerDocument = this.ownerDocument;
+        this.children.push(ch);
+        return ch;
+      },
+      insertBefore(n, ref) {
+        n.parentNode = this;
+        n.ownerDocument = this.ownerDocument;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      },
+      addEventListener() {},
+      cloneNode(deep) {
+        const cp = mkEl(this.tagName, this._text);
+        cp.id = this.id;
+        cp.className = this.className;
+        cp.attrs = { ...this.attrs };
+        if (deep) for (const ch of this.children) cp.appendChild(ch.cloneNode(true));
+        return cp;
+      },
+      querySelector() { return null; },
+      querySelectorAll() { return []; },
+    };
+  }
+
+  const wrap = mkEl("div");
+  const tbl = mkEl("table");
+  tbl.id = "dgListem";
+  const tbody = mkEl("tbody");
+  tbl.appendChild(tbody);
+  wrap.appendChild(tbl);
+
+  const hdr = mkEl("tr");
+  hdr.appendChild(mkEl("td", "Okul No"));
+  hdr.appendChild(mkEl("td", "Adı Soyadı"));
+  hdr.appendChild(mkEl("td", "1.Sınav"));
+  tbody.appendChild(hdr);
+  const stu = mkEl("tr");
+  stu.appendChild(mkEl("td", "101"));
+  stu.appendChild(mkEl("td", "ÖRNEK ÖĞRENCİ BİR"));
+  stu.appendChild(mkEl("td", ""));
+  tbody.appendChild(stu);
+
+  const sel = {
+    tagName: "SELECT",
+    selectedIndex: 0,
+    options: [
+      { value: "6e", textContent: "6. Sınıf / E Şubesi" },
+      { value: "5o", textContent: "5. Sınıf / O Şubesi" },
+    ],
+  };
+  const doc = {
+    getElementById(id) {
+      if (id === "dgListem") return tbl;
+      if (id === "ddlSinifiSubesi") return sel;
+      if (id === "ho-inline-preview-banner") {
+        return wrap.children.find((c) => c.id === "ho-inline-preview-banner") || null;
+      }
+      return null;
+    },
+    querySelectorAll() { return []; },
+    createElement(tag) {
+      const e = mkEl(tag);
+      e.ownerDocument = doc;
+      return e;
+    },
+  };
+  wrap.ownerDocument = doc;
+
+  const only5o = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "201", fullName: "DENEME ÖĞRENCİ A", className: "5-O", score: 88, status: "SCORED" },
+    ],
+  };
+
+  const res = Core.renderInlinePreviewRows(doc, only5o, { selectedSlots: ["yazili_1"] });
+  assert.equal(res.ok, false);
+  assert.equal(res.noScoresForClass, true);
+  assert.equal(res.insertedRows, 0);
+  assert.doesNotMatch(res.error, /Sınıf Uyuşmazlığı|JSON/i);
+
+  const banner = doc.getElementById("ho-inline-preview-banner");
+  assert.ok(banner, "Sade bilgi şeridi eklenmeli");
+  const bannerTxt = banner.textContent;
+  assert.match(bannerTxt, /6-E sınıfı için aktarılmış herhangi bir not bulunmamaktadır/);
+  assert.doesNotMatch(bannerTxt, /Sınıf Uyuşmazlığı/i);
+  assert.doesNotMatch(bannerTxt, /JSON/i);
+  assert.doesNotMatch(bannerTxt, /'ye Geç|↪/);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

@@ -2,6 +2,15 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.5.1] - 2026-12-28
+### Sade & Anlaşılır Öğretmen Bilgilendirmesi ("Sınıf Uyuşmazlığı" Hatası, Yönlendirme Düğmeleri ve Teknik JSON Dili Kaldırıldı)
+- **Yanıltıcı "⚠ Sınıf Uyuşmazlığı" Uyarısı ve Sınıf Yönlendirme Düğmeleri Kaldırıldı (`shared-eokul-core.js`):**
+  - e-Okul'da açık olan bir sınıfa ait not henüz Hızlı Oku'dan aktarılmadığında artık kırmızı bir "Sınıf Uyuşmazlığı" hatası veya başka sınıfa yönlendiren (`↪ 5-O'ye Geç`) butonlar gösterilmez.
+  - Bunun yerine yalnızca ilgili sınıfta not bulunmadığında sade, sakin bir bilgilendirme şeridi (`ℹ Bilgi · X sınıfı için aktarılmış herhangi bir not bulunmamaktadır.`) gösterilir.
+- **Günlük Arayüzde Sade Öğretmen Dili (`shared-eokul-core.js`, `content-eokul.js`, `popup.html`, `popup.js`):**
+  - Günlük kullanım ekranlarından (`📝 Not Aktar`, `👥 Liste Çek`, e-Okul sayfa içi önizleme şeridi ve alt satırlar) normal kullanıcıyı yoran teknik ifadeler (`JSON v1.1.0`, `Yüklü JSON`, `Puan Paketi`, `Pakette Yok`, `Sınıf Uyuşmazlığı`) çıkarıldı.
+  - Yerine doğrudan anlaşılır ifadeler getirildi: **`Not Dosyası Yükle`**, **`Sınıf Listesini İndir`**, **`Not Hazır`**, **`Notu Yok`**, **`Bu öğrenci için not bulunmuyor`**. Teknik sürüm ve veri sözleşmesi bilgileri yalnızca üst başlıktaki **`?`** (Kullanım Rehberi & Sürüm) penceresinde yer alır.
+
 ## [1.5.0] - 2026-12-28
 ### Otomatik Tarihli Liste Çekme, Otomatik Satır Altı Not Önizleme, ⚙️ Ayarlar Sekmesi, `?` Yardım/Sürüm Ekranı & Simgeli Sekmeler
 - **Otomatik Tarihli Sınıf Listesi Çekimi (`autoPullRoster: true`, Varsayılan: Açık):**

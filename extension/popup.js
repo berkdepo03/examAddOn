@@ -256,7 +256,7 @@
   function renderContractInfo() {
     if (!Core) return;
     const contract = Core.getContractManifest();
-    $("hdr-sub").textContent = `examAddOn v${contract.extensionVersion} · Puan JSON v${contract.scorePacket.supportedMajor}.x · %100 Yerel`;
+    $("hdr-sub").textContent = `examAddOn v${contract.extensionVersion} · %100 Yerel`;
     const box = $("contract-info-box");
     if (box) {
       box.innerHTML = `
@@ -362,19 +362,17 @@
             (clsSummary.classes.length > 6 ? ` (+${clsSummary.classes.length - 6})` : "")
           : "";
       pktBox.className = clsMismatch
-        ? "box err"
+        ? "box"
         : compat && compat.hasWarning
           ? "box warn"
           : "box ok";
-      pktBox.innerHTML = `<strong>Paket Hazır ✓ (${loadedKeys.length} sütun)</strong> · ${escapeHtml(
+      pktBox.innerHTML = `<strong>Yüklü Notlar (${loadedKeys.length} alan):</strong> ${escapeHtml(
         activePkt && activePkt.examTitle ? activePkt.examTitle : "Sınav"
-      )} · ${escapeHtml(activePkt && activePkt.scopeLabel ? activePkt.scopeLabel : "")} (${
-        (activePkt && activePkt.studentCount) || (activePkt && activePkt.rows ? activePkt.rows.length : 0)
-      } öğr.) <span class="chip">JSON v${escapeHtml(activePkt && activePkt.schemaVersion ? activePkt.schemaVersion : "?")}</span>${
+      )}${
         clsSummary && clsSummary.hasClassLabels
           ? clsMismatch
-            ? `<div style="margin-top:4px;font-size:11px;font-weight:800">⚠ Açık e-Okul sınıfı (${escapeHtml(info.classMeta.shortClassName)}) bu JSON'da YOK! Paketteki sınıflar: ${escapeHtml(clsListShort)}</div>`
-            : `<div style="margin-top:4px;font-size:11px;font-weight:800">✓ Açık sınıf (${escapeHtml(info.classMeta.shortClassName)}): ${clsSummary.activeClassRowCount} öğr. eşleşmeye hazır · Sınıflar: ${escapeHtml(clsListShort)}</div>`
+            ? `<div style="margin-top:4px;font-size:11px;font-weight:700;color:#0f172a">ℹ <strong>${escapeHtml(info.classMeta.shortClassName)}</strong> sınıfı için henüz Hızlı Oku'dan aktarılmış bir not bulunmamaktadır. Notu yüklü sınıflar: ${escapeHtml(clsListShort)}.</div>`
+            : `<div style="margin-top:4px;font-size:11px;font-weight:800">✓ ${escapeHtml(info.classMeta.shortClassName)}: ${clsSummary.activeClassRowCount} öğrenci notu hazır · Notu yüklü sınıflar: ${escapeHtml(clsListShort)}</div>`
           : ""
       }${
         compat && compat.warning
@@ -382,9 +380,9 @@
           : ""
       }`;
     } else {
-      pktBox.className = "box warn";
+      pktBox.className = "box";
       pktBox.textContent =
-        "Henüz puan paketi yok. 'Hızlı Oku'dan Canlı Çek' butonuna basın veya versiyonlu JSON dosyası yükleyin.";
+        "Henüz not yüklenmedi. 'Hızlı Oku'dan Canlı Çek' düğmesine basın veya indirdiğiniz not dosyasını yükleyin.";
     }
 
     const loadedBox = $("loaded-slots-box");
@@ -396,7 +394,7 @@
           const def = Core ? Core.resolveSlotDef(k) : { label: k };
           const p = state.scorePacketsBySlot[k];
           const checked = chosenSlots.includes(k);
-          return `<label class="chip" style="cursor:pointer;border:1px solid ${checked ? "#0369a1" : "#94a3b8"};background:${checked ? "#e0f2fe" : "#ffffff"}"><input type="checkbox" data-popup-slot="${k}" ${checked ? "checked" : ""} /> ${escapeHtml(def.label)} (${p.studentCount || (p.rows || []).length}) · v${escapeHtml(p.schemaVersion || "?")}</label>`;
+          return `<label class="chip" style="cursor:pointer;border:1px solid ${checked ? "#0369a1" : "#94a3b8"};background:${checked ? "#e0f2fe" : "#ffffff"}"><input type="checkbox" data-popup-slot="${k}" ${checked ? "checked" : ""} /> ${escapeHtml(def.label)} (${p.studentCount || (p.rows || []).length} öğr.)</label>`;
         })
         .join("");
       loadedChips.querySelectorAll("[data-popup-slot]").forEach((chk) => {
@@ -571,7 +569,7 @@
     const siteTab = await findHizliOkuTab();
     if (!siteTab) {
       showGlobalMsg(
-        "Açık Hızlı Oku sekmesi bulunamadı. Hızlı Oku'yu açık tutun veya JSON Yükle seçeneğini kullanın.",
+        "Açık Hızlı Oku sekmesi bulunamadı. Hızlı Oku'yu açık tutun veya 'Not Dosyası Yükle' seçeneğini kullanın.",
         "warn"
       );
       return;
@@ -593,8 +591,8 @@
       });
       showGlobalMsg(
         reg.compatibility.hasWarning
-          ? `Puan paketi alındı (${reg.packet.studentCount} öğr. · JSON v${reg.packet.schemaVersion}). ${reg.compatibility.warning}`
-          : `Hızlı Oku'dan puan paketi alındı (${reg.packet.studentCount} öğr. · JSON v${reg.packet.schemaVersion} ✓).`,
+          ? `Notlar alındı (${reg.packet.studentCount} öğr.). ${reg.compatibility.warning}`
+          : `Hızlı Oku'dan notlar alındı (${reg.packet.studentCount} öğr. ✓).`,
         reg.compatibility.hasWarning ? "warn" : "ok"
       );
     } else {
@@ -630,12 +628,12 @@
         });
         showGlobalMsg(
           reg.compatibility.hasWarning
-            ? `JSON paketi yüklendi (${reg.packet.studentCount} öğr. · JSON v${reg.packet.schemaVersion}). ${reg.compatibility.warning}`
-            : `JSON paketi yüklendi (${reg.packet.studentCount} öğr. · JSON v${reg.packet.schemaVersion} ✓).`,
+            ? `Not dosyası yüklendi (${reg.packet.studentCount} öğr.). ${reg.compatibility.warning}`
+            : `Not dosyası yüklendi (${reg.packet.studentCount} öğr. ✓).`,
           reg.compatibility.hasWarning ? "warn" : "ok"
         );
       } catch (err) {
-        showGlobalMsg(`JSON okunamadı: ${err.message || err}`, "err");
+        showGlobalMsg("Not dosyası okunamadı. Lütfen Hızlı Oku'dan indirdiğiniz geçerli not dosyasını seçin.", "err");
       }
       renderUI();
     };
@@ -676,14 +674,14 @@
     const outBox = $("fill-result-box");
     outBox.classList.remove("hidden");
     if (!res || !res.ok) {
-      outBox.className = "box err";
+      outBox.className = res && res.noScoresForClass ? "box" : "box err";
       outBox.textContent = (res && res.error) || "Satır altı önizleme oluşturulamadı.";
       return;
     }
     outBox.className = "box ok";
-    outBox.innerHTML = `<strong>Satır Altı Önizleme Gösterildi ✓ (${escapeHtml((res.selectedSlotLabels || []).join(", "))}):</strong> Eşleşen: <strong>${res.matchedStudents}</strong> · G: <strong>${res.absentStudents}</strong>${res.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${res.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${res.mismatchStudents}</strong><br/>${
+    outBox.innerHTML = `<strong>Satır Altı Önizleme Gösterildi ✓ (${escapeHtml((res.selectedSlotLabels || []).join(", "))}):</strong> Not Hazır: <strong>${res.matchedStudents}</strong> · G: <strong>${res.absentStudents}</strong>${res.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${res.skipped6000PlusStudents}</strong>` : ""} · İsim Uyuşmazlığı: <strong>${res.mismatchStudents}</strong><br/>${
       res.isReadOnlyMode
-        ? "<em>e-Okul veri girişi pasif olduğu için yalnızca önizleme satırları eklendi.</em>"
+        ? "<em>Not girişi kapalı olduğu için yalnızca önizleme satırları eklendi.</em>"
         : "<em>Her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya buradan toplu aktarabilirsiniz.</em>"
     }`;
   });
@@ -708,7 +706,7 @@
     const outBox = $("fill-result-box");
     outBox.classList.remove("hidden");
     if (!res || !res.ok) {
-      outBox.className = "box err";
+      outBox.className = res && res.noScoresForClass ? "box" : "box err";
       outBox.textContent = (res && res.error) || "e-Okul sekmesine erişilemedi.";
       if (res && res.needsCheckboxActivation) renderUI();
       return;
@@ -828,12 +826,12 @@
         bundle,
       });
       showGlobalMsg(
-        `${classes.length} sınıf listesi açık Hızlı Oku sekmesine aktarıldı (Liste JSON v${bundle.schemaVersion})! Hızlı Oku'da kayıpsız önizlemeyi onaylayın.`,
+        `${classes.length} sınıfın öğrenci listesi açık Hızlı Oku sekmesine aktarıldı! Hızlı Oku'da kayıpsız önizlemeyi onaylayın.`,
         "ok"
       );
     } else {
       showGlobalMsg(
-        `${classes.length} sınıf listesi sıraya alındı (Liste JSON v${bundle.schemaVersion}). Hızlı Oku'yu açtığınızda otomatik aktarılacak.`,
+        `${classes.length} sınıfın öğrenci listesi sıraya alındı. Hızlı Oku'yu açtığınızda otomatik aktarılacak.`,
         "warn"
       );
     }
@@ -852,7 +850,7 @@
       bundle
     );
     showGlobalMsg(
-      `Liste JSON v${bundle.schemaVersion} olarak indirildi (${classes.length} sınıf).`,
+      `${classes.length} sınıfın öğrenci listesi bilgisayarınıza indirildi.`,
       "ok"
     );
   });

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
 // @namespace    https://github.com/berkdepo03/examAddOn
-// @version      1.5.0
+// @version      1.5.1
 // @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v1.0.0–v1.1.0) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
 // @author       berkdepo03
 // @homepageURL  https://github.com/berkdepo03/examAddOn
@@ -24,7 +24,7 @@
 /*
  * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
  * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
- * Sürüm: examAddOn v1.5.0 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
+ * Sürüm: examAddOn v1.5.1 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
  */
 (function bootstrapExamAddOnUserscript() {
   "use strict";
@@ -182,7 +182,7 @@
 
   // 1. Çekirdek Motor (shared-eokul-core.js)
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.5.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.5.1
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -197,7 +197,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.5.0";
+  const EXTENSION_VERSION = "1.5.1";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -1844,7 +1844,7 @@
     if (rawRows.length === 0) {
       return {
         ok: false,
-        error: "Yüklü puan paketinde aktarılacak öğrenci satırı bulunmuyor.",
+        error: "Eklentide aktarılacak herhangi bir öğrenci notu bulunmuyor.",
       };
     }
 
@@ -1861,9 +1861,10 @@
       return {
         ok: false,
         classMismatch: true,
+        noScoresForClass: true,
         activeClassLabel: activeLabel,
         packetClasses: idxInfo.packetClasses,
-        error: `Sınıf Uyuşmazlığı: Açık e-Okul sayfası "${activeLabel}", ancak yüklü Hızlı Oku JSON paketi yalnızca şu sınıf(lar)ı içeriyor: [${clsListText}]. e-Okul'da uyumlu sınıfa geçin veya Hızlı Oku'dan "${activeLabel}" / "Tüm Sınavlar Birleşik JSON" dosyasını indirin.`,
+        error: `${activeLabel} sınıfı için henüz Hızlı Oku'dan aktarılmış bir not bulunmamaktadır. (Eklentide şu an yalnızca ${clsListText} sınıf(lar)ının notları bulunuyor.)`,
       };
     }
     const packetByNo = idxInfo.byNo;
@@ -1919,7 +1920,7 @@
           schoolNumber: rowNo,
           pageName: rowName,
           outcome: "NOT_IN_PACKET",
-          message: "Hızlı Oku puan paketinde yok (dokunulmadı).",
+          message: "Bu öğrenci için not bulunmuyor (dokunulmadı).",
         });
         continue;
       }
@@ -2314,7 +2315,7 @@
     if (availableSlotKeys.length === 0) {
       return {
         ok: false,
-        error: "Satır altında gösterilecek geçerli ve uyumlu Hızlı Oku puan paketi bulunmuyor.",
+        error: "Satır altında gösterilecek yüklü bir not listesi bulunmuyor.",
       };
     }
 
@@ -2355,57 +2356,53 @@
 
     const table = findGradeTable(doc);
 
-    // Tüm seçili paketler başka bir sınıfa aitse 38 boş satır eklemek yerine net sınıf uyuşmazlığı uyarısı göster
-    if (allSlotsClassMismatched) {
+    const hasAnyMatchedStudentOnPage = (() => {
+      if (allSlotsClassMismatched) return false;
+      const tblRows = getDirectTableRows(table);
+      const { noColIdx: nIdx, nameColIdx: nmIdx } = info.headerInfo;
+      for (let i = 1; i < tblRows.length; i++) {
+        const c = getDirectRowCells(tblRows[i]);
+        if (c.length < 2) continue;
+        const rNo = normalizeNo(readCleanCellText(c[nIdx]));
+        const rNm = readCleanCellText(c[nmIdx]);
+        if (!rNo || !rNm) continue;
+        for (const sk of validSlots) {
+          if (indexBySlot[sk].byNo.has(rNo)) return true;
+        }
+      }
+      return false;
+    })();
+
+    // Açık sınıf için eklentide yüklü not yoksa boş alt satırlar basmak yerine sade ve anlaşılır bir bilgilendirme göster (yönlendirme yapma)
+    if (allSlotsClassMismatched || !hasAnyMatchedStudentOnPage) {
       const allPacketClasses = Array.from(
         new Set(validSlots.flatMap((k) => indexBySlot[k].packetClasses || []))
       );
       const clsPreview =
         allPacketClasses.slice(0, 8).join(", ") +
         (allPacketClasses.length > 8 ? ` (+${allPacketClasses.length - 8} sınıf daha)` : "");
-      const errorMsg = `Sınıf Uyuşmazlığı: Açık e-Okul sayfası "${activeLabel}", ancak yüklediğiniz Hızlı Oku JSON paketi yalnızca şu sınıf(lar)ı içeriyor: ${clsPreview}. e-Okul'da uyumlu bir sınıfa geçin veya Hızlı Oku'dan "${activeLabel}" / "Tüm Sınavlar Birleşik JSON" dosyasını indirin.`;
+      const infoMsg = `${activeLabel} sınıfı için henüz Hızlı Oku'dan aktarılmış bir not bulunmamaktadır.`;
 
       if (opts.showTopBanner && table && table.parentNode) {
         const banner = doc.createElement("div");
         banner.id = "ho-inline-preview-banner";
         banner.style.cssText =
-          "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;margin:6px 0;border-radius:8px;border:2px solid #be123c;background:#fff1f2;color:#881337;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;";
+          "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;margin:6px 0;border-radius:8px;border:1.5px solid #0369a1;background:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;";
 
         const left = doc.createElement("div");
-        left.style.cssText = "display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 320px;";
+        left.style.cssText = "display:flex;flex-direction:column;gap:3px;min-width:0;flex:1 1 320px;";
         left.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
-            <span style="padding:2px 7px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">⚠ Sınıf Uyuşmazlığı</span>
-            <span style="padding:2px 6px;border-radius:5px;background:#ffffff;color:#0f172a;border:1px solid #fb7185;font-weight:800;font-size:11px">Açık e-Okul: ${activeLabel}</span>
-            <span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#78350f;border:1px solid #f59e0b;font-weight:800;font-size:11px">Yüklü JSON: ${clsPreview}</span>
+            <span style="padding:2px 7px;border-radius:5px;background:#0369a1;color:#ffffff;font-weight:800;font-size:11px">ℹ Bilgi</span>
+            <strong style="font-size:12px;color:#0f172a">${activeLabel} sınıfı için aktarılmış herhangi bir not bulunmamaktadır.</strong>
           </div>
-          <div style="font-size:11.5px;font-weight:700;color:#881337">Bu JSON dosyasında <strong>${activeLabel}</strong> öğrencileri bulunmuyor. e-Okul'dan paketteki sınıflardan birini seçip <strong>Listele</strong>'ye basın veya Hızlı Oku'dan <strong>${activeLabel}</strong> / <strong>Tüm Sınavlar Birleşik JSON</strong> dosyasını indirip yükleyin.</div>`;
+          ${
+            clsPreview
+              ? `<div style="font-size:11px;color:#334155">Şu an eklentide yalnızca <strong>${clsPreview}</strong> sınıf(lar)ının notları yüklüdür. <strong>${activeLabel}</strong> notlarını Hızlı Oku'dan eklentiye aktardığınızda burada otomatik görünecektir.</div>`
+              : `<div style="font-size:11px;color:#334155"><strong>${activeLabel}</strong> notlarını Hızlı Oku'dan eklentiye aktardığınızda burada otomatik görünecektir.</div>`
+          }`;
 
         const right = doc.createElement("div");
         right.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:5px;";
-
-        const matchingDropdownOpts = (info.availableClasses || []).filter((opt) =>
-          allPacketClasses.some(
-            (pc) => parseEokulClassLabel(pc).canonicalKey === opt.canonicalKey
-          )
-        );
-        const classSelEl = doc.getElementById("ddlSinifiSubesi");
-        const listBtnEl = doc.getElementById("btnListele");
-        if (classSelEl && matchingDropdownOpts.length > 0) {
-          for (const opt of matchingDropdownOpts.slice(0, 4)) {
-            const swBtn = doc.createElement("button");
-            swBtn.type = "button";
-            swBtn.textContent = `↪ ${opt.shortClassName}'ye Geç`;
-            swBtn.style.cssText =
-              "padding:4px 8px;border-radius:6px;border:1px solid #075985;background:#0369a1;color:#ffffff;font-size:11px;font-weight:800;cursor:pointer;";
-            swBtn.addEventListener("click", () => {
-              classSelEl.value = opt.value;
-              const EventCtor = (doc.defaultView && doc.defaultView.Event) || Event;
-              classSelEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
-              if (listBtnEl) listBtnEl.click();
-            });
-            right.appendChild(swBtn);
-          }
-        }
 
         const closeBtn = doc.createElement("button");
         closeBtn.type = "button";
@@ -2424,6 +2421,7 @@
       return {
         ok: false,
         classMismatch: true,
+        noScoresForClass: true,
         activeClassLabel: activeLabel,
         packetClasses: allPacketClasses,
         insertedRows: 0,
@@ -2434,7 +2432,7 @@
         selectedSlots: validSlots,
         selectedSlotLabels: validSlots.map((k) => resolveSlotDef(k).label),
         isReadOnlyMode: true,
-        error: errorMsg,
+        error: infoMsg,
       };
     }
 
@@ -2584,7 +2582,7 @@
             td.appendChild(detail);
           } else {
             const noneSp = doc.createElement("span");
-            noneSp.textContent = "Hızlı Oku paketinde puan yok";
+            noneSp.textContent = "Bu öğrenci için not bulunmuyor";
             noneSp.style.cssText = "font-size:10.5px;font-weight:600;color:#475569;";
             td.appendChild(noneSp);
           }
@@ -2731,9 +2729,6 @@
 
     if (opts.showTopBanner && table.parentNode) {
       const slotNames = validSlots.map((k) => resolveSlotDef(k).label).join(", ");
-      const versionsText = Array.from(
-        new Set(validSlots.map((k) => `v${packetsBySlot[k].schemaVersion || "?"}`))
-      ).join(", ");
       const banner = doc.createElement("div");
       banner.id = "ho-inline-preview-banner";
       banner.style.cssText =
@@ -2741,20 +2736,19 @@
 
       const leftDiv = doc.createElement("div");
       leftDiv.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
-      leftDiv.innerHTML = `<span style="padding:2px 7px;border-radius:5px;background:#0369a1;color:#ffffff;font-weight:800;font-size:11px">⚡ Hızlı Oku Satır Altı Önizleme</span>
+      leftDiv.innerHTML = `<span style="padding:2px 7px;border-radius:5px;background:#0369a1;color:#ffffff;font-weight:800;font-size:11px">⚡ Hızlı Oku Not Önizleme</span>
         <strong style="color:#0f172a">${slotNames}</strong>
-        <span style="padding:2px 6px;border-radius:5px;background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;font-weight:800;font-size:11px">JSON ${versionsText}</span>
-        <span style="padding:2px 6px;border-radius:5px;background:#dcfce7;color:#065f46;border:1px solid #86efac;font-weight:800;font-size:11px">Eşleşen: ${matchedStudents}</span>
+        <span style="padding:2px 6px;border-radius:5px;background:#dcfce7;color:#065f46;border:1px solid #86efac;font-weight:800;font-size:11px">Not Hazır: ${matchedStudents}</span>
         ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;font-size:11px">Girmedi (G): ${absentStudents}</span>` : ""}
         ${skipped6000PlusStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#526071;color:#ffffff;font-weight:800;font-size:11px">6000+ Muaf: ${skipped6000PlusStudents}</span>` : ""}
-        ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">Uyuşmazlık: ${mismatchStudents}</span>` : ""}
-        ${unmatchedStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#1e293b;font-weight:700;font-size:11px">Pakette Yok: ${unmatchedStudents}</span>` : ""}
+        ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">İsim Uyuşmazlığı: ${mismatchStudents}</span>` : ""}
+        ${unmatchedStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#1e293b;font-weight:700;font-size:11px">Notu Yok: ${unmatchedStudents}</span>` : ""}
         <span style="padding:2px 6px;border-radius:5px;background:${isReadOnlyMode || hasEokulLockNotice ? "#fffbeb" : "#ecfdf5"};color:${isReadOnlyMode || hasEokulLockNotice ? "#92400e" : "#065f46"};border:1px solid ${isReadOnlyMode || hasEokulLockNotice ? "#f59e0b" : "#34d399"};font-weight:800;font-size:11px">${
           isReadOnlyMode
-            ? "🔒 Veri Girişi Pasif (Salt-Okunur Önizleme)"
+            ? "🔒 Not Girişi Kapalı (Sadece Önizleme)"
             : hasEokulLockNotice
-              ? "⚠️ e-Okul Kilidi Algılandı (Süre Dolmuş · Salt Önizleme Önerilir)"
-              : "🔓 Veri Girişi Açık — Puan Kutusuna (↑) Basarak Tek Tek veya Toplu Aktarın"
+              ? "⚠️ e-Okul Giriş Süresi Dolmuş (Sadece Önizleme Önerilir)"
+              : "🔓 Not Girişi Açık — Puan Kutusuna (↑) Basarak Tek Tek veya Toplu Aktarın"
         }</span>`;
 
       const rightDiv = doc.createElement("div");
@@ -3531,7 +3525,7 @@
     uiState.lastPreviewResult = res;
     if (!isAuto) {
       uiState.notice = res.ok ? "" : res.error;
-      uiState.noticeTone = res.ok ? "ok" : "err";
+      uiState.noticeTone = res.ok ? "ok" : res.noScoresForClass ? "info" : "err";
     }
     return res;
   }
@@ -3949,7 +3943,7 @@
     const loadedChipsHtml =
       loadedSlotKeys.length > 0
         ? `<div class="box">
-             <div style="font-size:11px;font-weight:800;margin-bottom:4px">Sayfada Gösterilecek / Aktarılacak Veri Türleri:</div>
+             <div style="font-size:11px;font-weight:800;margin-bottom:4px">Sayfada Gösterilecek / Aktarılacak Not Alanları:</div>
              <div style="display:flex;flex-wrap:wrap;gap:5px">
                ${loadedSlotKeys
                  .map((k) => {
@@ -3958,7 +3952,7 @@
                    const checked = effectiveSelectedSlots.includes(k);
                    return `<label style="display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:6px;border:1px solid ${checked ? "#0369a1" : "#94a3b8"};background:${checked ? "#e0f2fe" : "#ffffff"};color:#0f172a;font-size:11px;font-weight:800;cursor:pointer">
                      <input type="checkbox" data-ho-slot-toggle="${k}" ${checked ? "checked" : ""} />
-                     <span>${escapeHtml(def.label)} (${pkt.studentCount || (pkt.rows || []).length}) · v${escapeHtml(pkt.schemaVersion || "?")}</span>
+                     <span>${escapeHtml(def.label)} (${pkt.studentCount || (pkt.rows || []).length} öğr.)</span>
                    </label>`;
                  })
                  .join("")}
@@ -3977,56 +3971,52 @@
             ? ` (+${activeClassSummary.classes.length - 6})`
             : "")
         : "";
-    const isClassMismatchedNow = Boolean(
+    const isClassWithoutScores = Boolean(
       activeClassSummary && activeClassSummary.classMismatch
     );
 
     const scoresTabHtml = `
       ${
         loadedSlotKeys.length > 0
-          ? `<div class="box ${isClassMismatchedNow ? "err" : activeCompat && activeCompat.hasWarning ? "warn" : "ok"}">
-               <strong>Yüklü Puan Paketi (${loadedSlotKeys.length} sütun):</strong> ${escapeHtml(
+          ? `<div class="box ${isClassWithoutScores ? "" : activeCompat && activeCompat.hasWarning ? "warn" : "ok"}">
+               <strong>Yüklü Notlar (${loadedSlotKeys.length} alan):</strong> ${escapeHtml(
                  activePkt && activePkt.examTitle ? activePkt.examTitle : "Sınav"
-               )} · ${escapeHtml(
-                 activePkt && activePkt.scopeLabel ? activePkt.scopeLabel : ""
                )}
-               <div style="margin-top:3px;display:flex;flex-wrap:wrap;gap:4px">
-                 <span class="badge ${activeCompat && activeCompat.hasWarning ? "b-warn" : "b-ok"}">JSON v${escapeHtml(activePkt && activePkt.schemaVersion ? activePkt.schemaVersion : "?")}</span>
-                 ${activePkt && activePkt.producer && activePkt.producer.appVersion ? `<span class="badge b-soft">Hızlı Oku v${escapeHtml(activePkt.producer.appVersion)}</span>` : ""}
+               <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">
                  ${
                    activeClassSummary && activeClassSummary.hasClassLabels
-                     ? isClassMismatchedNow
-                       ? `<span class="badge b-err">⚠ Açık Sınıf (${escapeHtml(info.classMeta.shortClassName)}) Pakette Yok!</span>`
-                       : `<span class="badge b-ok">✓ ${escapeHtml(info.classMeta.shortClassName)}: ${activeClassSummary.activeClassRowCount} öğr. hazır</span>`
+                     ? isClassWithoutScores
+                       ? `<span class="badge b-sky">ℹ ${escapeHtml(info.classMeta.shortClassName)} için not bulunmamaktadır</span>`
+                       : `<span class="badge b-ok">✓ ${escapeHtml(info.classMeta.shortClassName)}: ${activeClassSummary.activeClassRowCount} öğrenci notu hazır</span>`
                      : ""
                  }
                </div>
                ${
                  packetClassesShortText
-                   ? `<div style="margin-top:4px;font-size:11px"><strong>Paketteki Sınıflar:</strong> ${escapeHtml(packetClassesShortText)}</div>`
+                   ? `<div style="margin-top:4px;font-size:11px"><strong>Notu Yüklü Sınıflar:</strong> ${escapeHtml(packetClassesShortText)}</div>`
                    : ""
                }
                ${
-                 isClassMismatchedNow
-                   ? `<div style="margin-top:4px;font-size:11px;font-weight:700">Açık e-Okul sayfası <strong>${escapeHtml(info.classMeta.shortClassName)}</strong>, ancak bu JSON yalnızca <strong>${escapeHtml(packetClassesShortText)}</strong> içeriyor. e-Okul'da uyumlu sınıfı seçin veya Hızlı Oku'dan <strong>${escapeHtml(info.classMeta.shortClassName)}</strong> / <strong>Tüm Sınavlar Birleşik JSON</strong> indirin.</div>`
+                 isClassWithoutScores
+                   ? `<div style="margin-top:4px;font-size:11px;color:#334155"><strong>${escapeHtml(info.classMeta.shortClassName)}</strong> sınıfı için henüz Hızlı Oku'dan aktarılmış bir not bulunmuyor. Bu sınıfın notlarını Hızlı Oku'dan eklentiye aktardığınızda burada otomatik olarak görünecektir.</div>`
                    : ""
                }
                ${activeCompat && activeCompat.warning ? `<div style="margin-top:4px;font-size:11px">${escapeHtml(activeCompat.warning)}</div>` : ""}
              </div>`
-          : `<div class="box warn">
-               Henüz puan paketi yüklenmedi. Hızlı Oku'dan <strong>"1. Eklentiye Aktar"</strong> butonuna basın veya aşağıdan versiyonlu JSON (<code>v${escapeHtml(Core.SCORE_PACKET_CONTRACT.minVersion)}–v${escapeHtml(Core.SCORE_PACKET_CONTRACT.maxKnownVersion)}</code>) yükleyin.
+          : `<div class="box">
+               Henüz not yüklenmedi. Hızlı Oku üzerinden <strong>"1. Eklentiye Aktar"</strong> düğmesine basın veya indirdiğiniz not dosyasını aşağıdan yükleyin.
              </div>`
       }
       <label class="field">
-        <span>Aktif / Yeni Yüklenecek Veri Türü</span>
+        <span>Not Sütunu Seçimi</span>
         <select id="ho-slot-select">${slotOptionsHtml}</select>
       </label>
       ${loadedChipsHtml}
       ${
         activeSlot && activeSlot.editableCount === 0
           ? `<div class="box warn">
-               <strong>"${escapeHtml(activeSlot.label)}" veri girişi şu an pasif!</strong>
-               Yine de <strong>"Satır Altında Göster"</strong> ile tüm puanları her öğrencinin altında inceleyebilirsiniz. Veri girişini açmak için üstten onay kutusunu işaretleyip Listele'ye basın.
+               <strong>"${escapeHtml(activeSlot.label)}" not girişi şu an kapalı!</strong>
+               Yine de <strong>"Satır Altında Göster"</strong> ile tüm puanları her öğrencinin altında inceleyebilirsiniz. Girişi açmak için üstten onay kutusunu işaretleyip Listele'ye basın.
                <div class="row-btns" style="margin-top:6px">
                  <button type="button" class="btn btn-amber" id="ho-open-slot-btn">${escapeHtml(activeSlot.label)} Kutusunu İşaretle &amp; Listele</button>
                </div>
@@ -4047,7 +4037,7 @@
       </div>
       <div class="row-btns">
         ${extApi ? `<button type="button" class="btn btn-sky" id="ho-pull-site-scores-btn">🔄 Hızlı Oku'dan Canlı Çek</button>` : ""}
-        <button type="button" class="btn" id="ho-upload-json-btn">📂 JSON Yükle / Sütun Ekle</button>
+        <button type="button" class="btn" id="ho-upload-json-btn">📂 Not Dosyası Yükle</button>
         <button type="button" class="btn" id="ho-clear-marks-btn">✕ Önizleme &amp; Vurgu Temizle</button>
       </div>
       <input type="file" id="ho-score-file" accept=".json,application/json" class="hidden-input" />
@@ -4055,8 +4045,8 @@
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
           ? `<div class="box ok">
                <strong>Satır Altı Önizleme ${s.autoPreviewScores ? "(Otomatik Aktif)" : "Eklendi"} ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
-               Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Aktarım otomatik yapılmaz — her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
+               Not Hazır: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · İsim Uyuşmazlığı: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi.</em>" : "<br/><em>Aktarım otomatik yapılmaz — her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
              </div>`
           : ""
       }
@@ -4068,10 +4058,10 @@
                  Doldurulan: <strong>${uiState.lastFillResult.totalFilled ?? uiState.lastFillResult.filledCount ?? 0}</strong> ·
                  G: <strong>${uiState.lastFillResult.totalAbsent ?? uiState.lastFillResult.absentCount ?? 0}</strong> ·
                  Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong>${(uiState.lastFillResult.totalSkipped6000Plus || uiState.lastFillResult.skipped6000PlusCount || 0) > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastFillResult.totalSkipped6000Plus ?? uiState.lastFillResult.skipped6000PlusCount}</strong>` : ""} ·
-                 Uyuşmazlık: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
+                 İsim Uyuşmazlığı: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
                  <div style="margin-top:4px;font-weight:800">Son kontrol sonrası e-Okul'daki <u>Kaydet</u> düğmesine manuel basın.</div>
                </div>`
-            : `<div class="box err">${escapeHtml(uiState.lastFillResult.error || "İşlem tamamlanamadı.")}</div>`
+            : `<div class="box ${uiState.lastFillResult.noScoresForClass ? "" : "err"}">${escapeHtml(uiState.lastFillResult.error || "İşlem tamamlanamadı.")}</div>`
           : ""
       }
     `;
@@ -4222,7 +4212,7 @@
                </div>
                <div class="row-btns" style="margin-top:8px">
                  <button type="button" class="btn btn-primary" id="ho-push-roster-btn">Hızlı Oku'ya Direkt Aktar</button>
-                 <button type="button" class="btn" id="ho-dl-roster-btn">Liste JSON İndir (v${escapeHtml(Core.ROSTER_BUNDLE_CONTRACT.currentVersion)})</button>
+                 <button type="button" class="btn" id="ho-dl-roster-btn">💾 Sınıf Listesini İndir</button>
                </div>
                ${
                  uiState.confirmClearCache
@@ -4288,8 +4278,8 @@
       <div class="box ok">
         <strong>📘 Hızlı Kullanım Rehberi:</strong>
         <ol class="guide-list">
-          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya JSON yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden görünür. Veri girişi açıksa puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek ya da üstten toplu aktarın. Son olarak e-Okul'un kendi <strong>Kaydet</strong> düğmesine manuel basın.</li>
-          <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa her sınıf açıldığında liste tarih-saat damgasıyla hafızaya alınır ve önceki kayıtla farklar (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir. Silme asla yapılmaz; <em>Hızlı Oku'ya Direkt Aktar</em> veya <em>Liste JSON İndir</em> ile aktarın.</li>
+          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya indirdiğiniz not dosyasını yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden görünür. Not girişi açıksa puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek ya da üstten toplu aktarın. Son olarak e-Okul'un kendi <strong>Kaydet</strong> düğmesine manuel basın.</li>
+          <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa her sınıf açıldığında liste tarih-saat damgasıyla hafızaya alınır ve önceki kayıtla farklar (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir. Silme asla yapılmaz; <em>Hızlı Oku'ya Direkt Aktar</em> veya <em>Sınıf Listesini İndir</em> ile aktarın.</li>
           <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci koruması, dolu kutu koruma ve isim doğrulamayı dilediğiniz zaman açıp kapatabilirsiniz.</li>
         </ol>
       </div>
@@ -4340,7 +4330,7 @@
                    ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 26))}</span>` : ""}
                    <span class="badge b-ok">${escapeHtml(RUNTIME_LABEL)}</span>
                  </div>
-                 ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
+                 ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : uiState.noticeTone === "info" ? "" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
                  ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : settingsTabHtml}`
           }
         </div>
@@ -4470,7 +4460,7 @@
         },
       });
       uiState.notice =
-        "Açık Hızlı Oku sekmesinden canlı puan paketi istendi… (Hızlı Oku'da '4. e-Okul Aktarım' sekmesi açıksa birkaç an içinde otomatik güncellenir.)";
+        "Açık Hızlı Oku sekmesinden notlar isteniyor… (Hızlı Oku'da '4. e-Okul Aktarım' sekmesi açıksa birkaç saniye içinde otomatik güncellenir.)";
       uiState.noticeTone = "ok";
       renderDock();
     });
@@ -4502,13 +4492,12 @@
           if (uiState.settings.autoPreviewScores) {
             runAutoInlineScorePreview();
           }
-          const verTag = `JSON v${result.packet.schemaVersion}`;
           uiState.notice = result.compatibility.hasWarning
-            ? `${Core.resolveSlotDef(targetKey).label} yüklendi (${result.packet.studentCount} öğr. · ${verTag}). ${result.compatibility.warning}`
-            : `${Core.resolveSlotDef(targetKey).label} puan paketi yüklendi (${result.packet.studentCount} öğr. · ${verTag} ✓).`;
+            ? `${Core.resolveSlotDef(targetKey).label} notları yüklendi (${result.packet.studentCount} öğr.). ${result.compatibility.warning}`
+            : `${Core.resolveSlotDef(targetKey).label} notları yüklendi (${result.packet.studentCount} öğr. ✓).`;
           uiState.noticeTone = result.compatibility.hasWarning ? "warn" : "ok";
         } catch (err) {
-          uiState.notice = `JSON okunamadı: ${err.message || err}`;
+          uiState.notice = `Not dosyası okunamadı. Lütfen Hızlı Oku'dan indirdiğiniz geçerli not dosyasını seçin.`;
           uiState.noticeTone = "err";
         }
         renderDock();
@@ -4597,7 +4586,7 @@
         "push"
       );
       await storageSet({ hoPendingRosterPush: payload });
-      uiState.notice = `${payload.classes.length} sınıf listesi açık Hızlı Oku sekmesine iletildi (Liste JSON v${payload.schemaVersion})! Hızlı Oku → 4. e-Okul Aktarım sekmesinden onaylayabilirsiniz.`;
+      uiState.notice = `${payload.classes.length} sınıfın öğrenci listesi açık Hızlı Oku sekmesine iletildi! Hızlı Oku → 4. e-Okul Aktarım sekmesinden onaylayabilirsiniz.`;
       uiState.noticeTone = "ok";
       renderDock();
     });
@@ -4612,7 +4601,7 @@
         `eokul_ogrenci_listesi_${slug}_v${payload.schemaVersion}.json`,
         payload
       );
-      uiState.notice = `Öğrenci listesi JSON v${payload.schemaVersion} olarak indirildi (${classes.length} sınıf).`;
+      uiState.notice = `${classes.length} sınıfın öğrenci listesi bilgisayarınıza indirildi.`;
       uiState.noticeTone = "ok";
       renderDock();
     });
