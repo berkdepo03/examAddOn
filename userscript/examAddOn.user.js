@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
 // @namespace    https://github.com/berkdepo03/examAddOn
-// @version      1.5.1
+// @version      1.5.2
 // @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v1.0.0–v1.1.0) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
 // @author       berkdepo03
 // @homepageURL  https://github.com/berkdepo03/examAddOn
@@ -24,7 +24,7 @@
 /*
  * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
  * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
- * Sürüm: examAddOn v1.5.1 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
+ * Sürüm: examAddOn v1.5.2 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
  */
 (function bootstrapExamAddOnUserscript() {
   "use strict";
@@ -182,7 +182,7 @@
 
   // 1. Çekirdek Motor (shared-eokul-core.js)
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.5.1
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.5.2
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -197,7 +197,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.5.1";
+  const EXTENSION_VERSION = "1.5.2";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -710,40 +710,356 @@
       .replace(/ü/g, "u");
   }
 
-  function areNamesCompatible(nameA, nameB) {
-    const a = asciiFoldTr(nameA);
-    const b = asciiFoldTr(nameB);
-    if (!a || !b) return false;
-    if (a === b) return true;
-    const tokA = a.split(" ").filter((t) => t.length >= 2);
-    const tokB = b.split(" ").filter((t) => t.length >= 2);
-    if (tokA.length === 0 || tokB.length === 0) return a === b;
-    const setB = new Set(tokB);
-    let overlap = 0;
-    for (const t of tokA) {
-      if (setB.has(t)) overlap++;
-      else {
-        for (const tb of tokB) {
-          if (
-            t.length >= 4 &&
-            tb.length >= 4 &&
-            (tb.startsWith(t) || t.startsWith(tb))
-          ) {
-            overlap += 0.85;
-            break;
-          }
+  const UNREADABLE_OR_PLACEHOLDER_IDENTITY_RE =
+    /^(\[?\s*(okunaks[ıi]z|okunamad[ıi]|okunamad[ıi]\s*\/\s*anla[şs][ıi]lamad[ıi]|anla[şs][ıi]lamad[ıi]|anla[şs][ıi]lmad[ıi]|tespit\s*edilemedi|bo[şs]|bo[şs]\s*b[ıi]rak[ıi]lm[ıi][şs]|belirsiz|bilinmiyor|yok|null|undefined|n\/a|isimsiz(?:\s+[öo][ğg]renci)?)\s*\]?|[-—–_?.…]+)$/i;
+
+  const ILLEGIBLE_OR_PLACEHOLDER_INLINE_RE =
+    /\[\s*(?:okunaks[ıi]z|okunamad[ıi]|anla[şs][ıi]lamad[ıi]|bo[şs]|bos|\?+)[^\]]*\]|\b(?:okunaks[ıi]z|okunamad[ıi]|anla[şs][ıi]lamad[ıi])\b/giu;
+
+  function stripIdentityPlaceholders(raw) {
+    const s = String(raw == null ? "" : raw)
+      .normalize("NFC")
+      .replace(ILLEGIBLE_OR_PLACEHOLDER_INLINE_RE, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    const lowerTr = s.toLocaleLowerCase("tr-TR");
+    if (!s || UNREADABLE_OR_PLACEHOLDER_IDENTITY_RE.test(lowerTr)) return "";
+    return s;
+  }
+
+  function computeDamerauLevenshtein(a, b) {
+    const la = a.length;
+    const lb = b.length;
+    if (la === 0) return lb;
+    if (lb === 0) return la;
+    const d = Array.from({ length: la + 1 }, () => new Array(lb + 1).fill(0));
+    for (let i = 0; i <= la; i++) d[i][0] = i;
+    for (let j = 0; j <= lb; j++) d[0][j] = j;
+    for (let i = 1; i <= la; i++) {
+      for (let j = 1; j <= lb; j++) {
+        const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+        let val = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost);
+        if (i > 1 && j > 1 && a[i - 1] === b[j - 2] && a[i - 2] === b[j - 1]) {
+          val = Math.min(val, d[i - 2][j - 2] + 1);
         }
+        d[i][j] = val;
       }
     }
-    const minLen = Math.min(tokA.length, tokB.length);
-    if (minLen === 1) return overlap >= 1;
-    const lastMatch =
-      tokA[tokA.length - 1] === tokB[tokB.length - 1] ||
-      (tokA[tokA.length - 1].length >= 4 &&
-        tokB[tokB.length - 1].length >= 4 &&
-        (tokA[tokA.length - 1].startsWith(tokB[tokB.length - 1]) ||
-          tokB[tokB.length - 1].startsWith(tokA[tokA.length - 1])));
-    return overlap >= minLen - 0.15 || (lastMatch && overlap >= 1.7);
+    return d[la][lb];
+  }
+
+  function computeStrSim(a, b) {
+    if (!a || !b) return 0;
+    if (a === b) return 1;
+    const maxLen = Math.max(a.length, b.length);
+    return maxLen > 0 ? Math.max(0, 1 - computeDamerauLevenshtein(a, b) / maxLen) : 0;
+  }
+
+  function computeTokenOrCompoundSim(tokA, tokB) {
+    const baseSim = computeStrSim(tokA, tokB);
+    if (baseSim >= 0.88) return baseSim;
+    const shorter = tokA.length <= tokB.length ? tokA : tokB;
+    const longer = tokA.length <= tokB.length ? tokB : tokA;
+    if (shorter.length >= 3 && longer.length >= shorter.length + 2) {
+      if (longer.startsWith(shorter) || longer.endsWith(shorter)) {
+        return Math.max(baseSim, Math.min(0.9, 0.74 + shorter.length * 0.025));
+      }
+      if (shorter.length >= 4 && longer.includes(shorter)) {
+        return Math.max(baseSim, 0.78);
+      }
+    }
+    return baseSim;
+  }
+
+  function scoreDirectedTokenSetsSim(srcTokens, dstTokens) {
+    if (!srcTokens.length || !dstTokens.length) return 0;
+    let sumBest = 0;
+    for (const sTok of srcTokens) {
+      let best = 0;
+      for (const dTok of dstTokens) {
+        const sim = computeTokenOrCompoundSim(sTok, dTok);
+        if (sim > best) best = sim;
+      }
+      sumBest += best;
+    }
+    const avgCov = sumBest / srcTokens.length;
+    const bonus = dstTokens.length > 1 && srcTokens.length >= dstTokens.length ? 0.03 : 0;
+    return Math.min(1, avgCov + bonus);
+  }
+
+  function scoreTokenSetsSim(tokensA, tokensB) {
+    if (!tokensA.length || !tokensB.length) return 0;
+    const tokenWise = Math.max(
+      scoreDirectedTokenSetsSim(tokensA, tokensB),
+      scoreDirectedTokenSetsSim(tokensB, tokensA) * 0.98
+    );
+    const joinedA = tokensA.join("");
+    const joinedB = tokensB.join("");
+    const joinedSim =
+      joinedA.length >= 3 && joinedB.length >= 3
+        ? computeStrSim(joinedA, joinedB) * 0.99
+        : 0;
+    return Math.max(tokenWise, joinedSim);
+  }
+
+  /**
+   * Hızlı Oku Sonuç Analizi kimlik doğrulama kurallarıyla hizalı ad-soyad uyumluluk motoru.
+   * ÖNEMLİ: Bu fonksiyon YALNIZCA okul numarası birebir eşleştikten sonra çağrılır!
+   * - Bitişik yazılmış çift ön adları ("CAN MERT YILMAZ" <-> "CANMERT YILMAZ") %100 uyumlu kabul eder.
+   * - Soyadı uyumu + ön ad benzerliği, ters ad-soyad sırası ve küçük el yazısı/OCR harf farklarını tolere eder.
+   * - Okul numarası aynı olsa bile tamamen farklı bir kişiyi (farklı soyad + ilgisiz ön ad) güvenlik için engeller.
+   */
+  function evaluateNameMatchForSameNumber(pageName, packetName) {
+    const cleanedPage = stripIdentityPlaceholders(pageName);
+    const cleanedPkt = stripIdentityPlaceholders(packetName);
+
+    const a = asciiFoldTr(cleanedPage);
+    const b = asciiFoldTr(cleanedPkt);
+
+    if (!a) {
+      return {
+        compatible: false,
+        reason: "true_mismatch",
+        similarityPercent: 0,
+        fullJoinedSim: 0,
+        nameQuality: 0,
+        givenSim: 0,
+        surnameSim: 0,
+        bestTokenOrPrefixSim: 0,
+        spacingOnlyDiff: false,
+      };
+    }
+
+    // Okul numarası birebir tutuyorsa ve pakette okunabilir isim yoksa (boş / "İsimsiz Öğrenci" / "[okunaksız]")
+    if (!b) {
+      return {
+        compatible: true,
+        reason: "empty_packet_name",
+        similarityPercent: 100,
+        fullJoinedSim: 0,
+        nameQuality: 0,
+        givenSim: 0,
+        surnameSim: 0,
+        bestTokenOrPrefixSim: 0,
+        spacingOnlyDiff: false,
+      };
+    }
+
+    if (a === b) {
+      return {
+        compatible: true,
+        reason: "exact",
+        similarityPercent: 100,
+        fullJoinedSim: 1,
+        nameQuality: 1,
+        givenSim: 1,
+        surnameSim: 1,
+        bestTokenOrPrefixSim: 1,
+        spacingOnlyDiff: false,
+      };
+    }
+
+    const compactA = a.replace(/\s+/g, "");
+    const compactB = b.replace(/\s+/g, "");
+    if (compactA && compactB && compactA === compactB) {
+      return {
+        compatible: true,
+        reason: "glued_exact",
+        similarityPercent: 100,
+        fullJoinedSim: 1,
+        nameQuality: 1,
+        givenSim: 1,
+        surnameSim: 1,
+        bestTokenOrPrefixSim: 1,
+        spacingOnlyDiff: true,
+      };
+    }
+
+    const tokA = a.split(" ").filter((t) => t.length >= 2);
+    const tokB = b.split(" ").filter((t) => t.length >= 2);
+    const fullJoinedSim =
+      compactA.length >= 3 && compactB.length >= 3
+        ? computeStrSim(compactA, compactB)
+        : 0;
+
+    let bestTokenOrPrefixSim = 0;
+    for (const ta of tokA) {
+      for (const tb of tokB) {
+        const sim = computeTokenOrCompoundSim(ta, tb);
+        if (sim > bestTokenOrPrefixSim) bestTokenOrPrefixSim = sim;
+      }
+    }
+
+    const hasBothNameParts = tokA.length >= 2 && tokB.length >= 2;
+    let givenSim = 0;
+    let surnameSim = 0;
+    let nameQuality = fullJoinedSim * 0.96;
+
+    if (hasBothNameParts) {
+      const aGiven = tokA.slice(0, -1);
+      const aSurname = tokA[tokA.length - 1];
+      const bGiven = tokB.slice(0, -1);
+      const bSurname = tokB[tokB.length - 1];
+
+      const directGiven = scoreTokenSetsSim(aGiven, bGiven);
+      const directSurname = computeStrSim(aSurname, bSurname);
+      const directComp = directGiven * 0.52 + directSurname * 0.48;
+
+      // Ad-soyad sırası ters yazılmış olabilir (ör. "YILMAZ CAN MERT")
+      const revGiven = scoreTokenSetsSim(aGiven, tokB.slice(1));
+      const revSurname = computeStrSim(aSurname, tokB[0]);
+      const revComp = (revGiven * 0.52 + revSurname * 0.48) * 0.97;
+
+      const usedGivenA = aGiven;
+      const usedGivenB = directComp >= revComp ? bGiven : tokB.slice(1);
+      if (directComp >= revComp) {
+        givenSim = directGiven;
+        surnameSim = directSurname;
+        nameQuality = Math.max(nameQuality, directComp);
+      } else {
+        givenSim = revGiven;
+        surnameSim = revSurname;
+        nameQuality = Math.max(nameQuality, revComp);
+      }
+
+      let givenAnyTokenSim = 0;
+      for (const ga of usedGivenA) {
+        for (const gb of usedGivenB) {
+          const sim = computeTokenOrCompoundSim(ga, gb);
+          if (sim > givenAnyTokenSim) givenAnyTokenSim = sim;
+        }
+      }
+
+      // Çift ön adlı öğrencinin kağıtta yalnızca iki ön adını yazıp soyadını bırakması
+      const aGivenJoined = aGiven.join("");
+      const bGivenJoined = bGiven.join("");
+      let givenOnlySim = 0;
+      if ((aGiven.length >= 2 || aGivenJoined.length >= 7) && compactB.length >= 5) {
+        givenOnlySim = Math.max(
+          givenOnlySim,
+          computeStrSim(compactB, aGivenJoined),
+          scoreDirectedTokenSetsSim(tokB, aGiven)
+        );
+      }
+      if ((bGiven.length >= 2 || bGivenJoined.length >= 7) && compactA.length >= 5) {
+        givenOnlySim = Math.max(
+          givenOnlySim,
+          computeStrSim(compactA, bGivenJoined),
+          scoreDirectedTokenSetsSim(tokA, bGiven)
+        );
+      }
+
+      const similarityPercent = Math.min(
+        100,
+        Math.round(Math.max(fullJoinedSim, nameQuality, givenOnlySim * 0.92) * 100)
+      );
+
+      if (fullJoinedSim >= 0.76) {
+        return {
+          compatible: true,
+          reason: "high_similarity",
+          similarityPercent,
+          fullJoinedSim,
+          nameQuality,
+          givenSim,
+          surnameSim,
+          bestTokenOrPrefixSim,
+          spacingOnlyDiff: false,
+        };
+      }
+      if (givenSim >= 0.55 && surnameSim >= 0.55) {
+        return {
+          compatible: true,
+          reason: "surname_and_given_match",
+          similarityPercent,
+          fullJoinedSim,
+          nameQuality,
+          givenSim,
+          surnameSim,
+          bestTokenOrPrefixSim,
+          spacingOnlyDiff: false,
+        };
+      }
+      if (
+        surnameSim >= 0.72 &&
+        (givenSim >= 0.35 || givenAnyTokenSim >= 0.62)
+      ) {
+        return {
+          compatible: true,
+          reason: "surname_and_given_match",
+          similarityPercent,
+          fullJoinedSim,
+          nameQuality,
+          givenSim,
+          surnameSim,
+          bestTokenOrPrefixSim,
+          spacingOnlyDiff: false,
+        };
+      }
+      if (givenSim >= 0.8 && surnameSim >= 0.4) {
+        return {
+          compatible: true,
+          reason: "given_and_partial_surname",
+          similarityPercent,
+          fullJoinedSim,
+          nameQuality,
+          givenSim,
+          surnameSim,
+          bestTokenOrPrefixSim,
+          spacingOnlyDiff: false,
+        };
+      }
+      if (
+        givenOnlySim >= 0.8 &&
+        Math.min(compactA.length, compactB.length) >= 5
+      ) {
+        return {
+          compatible: true,
+          reason: "given_only_match",
+          similarityPercent,
+          fullJoinedSim,
+          nameQuality,
+          givenSim: Math.max(givenSim, givenOnlySim),
+          surnameSim,
+          bestTokenOrPrefixSim,
+          spacingOnlyDiff: false,
+        };
+      }
+
+      return {
+        compatible: false,
+        reason: "true_mismatch",
+        similarityPercent,
+        fullJoinedSim,
+        nameQuality,
+        givenSim,
+        surnameSim,
+        bestTokenOrPrefixSim,
+        spacingOnlyDiff: false,
+      };
+    }
+
+    // Tek kelimelik ad veya soyad durumu
+    const singleScore = Math.max(fullJoinedSim, bestTokenOrPrefixSim);
+    const compatible = fullJoinedSim >= 0.76 || bestTokenOrPrefixSim >= 0.72;
+    return {
+      compatible,
+      reason: compatible ? "single_part_match" : "true_mismatch",
+      similarityPercent: Math.min(100, Math.round(singleScore * 100)),
+      fullJoinedSim,
+      nameQuality: singleScore,
+      givenSim: singleScore,
+      surnameSim: singleScore,
+      bestTokenOrPrefixSim,
+      spacingOnlyDiff: false,
+    };
+  }
+
+  function areNamesCompatible(nameA, nameB) {
+    const a = asciiFoldTr(stripIdentityPlaceholders(nameA));
+    const b = asciiFoldTr(stripIdentityPlaceholders(nameB));
+    if (!a || !b) return false;
+    return evaluateNameMatchForSameNumber(nameA, nameB).compatible;
   }
 
   function parseEokulClassLabel(rawLabel) {
@@ -1931,7 +2247,10 @@
       }
       tr.setAttribute("data-ho-row-mark", "1");
 
-      if (opts.verifyName && pktRow.fullName && !areNamesCompatible(rowName, pktRow.fullName)) {
+      const nameEval = opts.verifyName
+        ? evaluateNameMatchForSameNumber(rowName, pktRow.fullName)
+        : { compatible: true, reason: "skipped", similarityPercent: 100 };
+      if (!nameEval.compatible) {
         mismatchCount++;
         tr.style.borderLeft = "4px solid #be123c";
         markScoreInputEl(inputEl, "mismatch");
@@ -1940,8 +2259,9 @@
           schoolNumber: rowNo,
           pageName: rowName,
           packetName: pktRow.fullName,
+          similarityPercent: nameEval.similarityPercent,
           outcome: "MISMATCH",
-          message: "Numara tutuyor fakat Ad Soyad uyuşmuyor — güvenlik nedeniyle atlandı.",
+          message: `Numara tutuyor fakat Ad Soyad uyuşmuyor (e-Okul: "${rowName}" · Hızlı Oku: "${pktRow.fullName}" · Benzerlik %${nameEval.similarityPercent}) — güvenlik nedeniyle atlandı.`,
         });
         continue;
       }
@@ -2058,6 +2378,8 @@
       mismatchCount,
       skippedFilledCount,
       skipped6000PlusCount,
+      missingNumberCount: idxInfo.missingNumberRows.length,
+      missingNumberRows: idxInfo.missingNumberRows,
       notFoundInPacketCount,
       skippedEmptyScoreCount,
       unmatchedInPage,
@@ -2166,12 +2488,25 @@
     }
 
     const byNo = new Map();
+    const missingNumberRows = [];
     for (const r of candidateRows) {
       const k = normalizeNo(r.schoolNumber || r.studentNumber || r.no);
-      if (k) byNo.set(k, r);
+      if (k) {
+        byNo.set(k, r);
+      } else {
+        missingNumberRows.push({
+          fullName: String(r.fullName || "").trim(),
+          score: r.status === "ABSENT_G" ? "G" : r.score,
+          className: String(r.className || "").trim(),
+          status: r.status || "MISSING_NO",
+          statusNote:
+            "Okul numarası boş/eksik olduğu için güvenlik nedeniyle otomatik eşleştirilmedi; Hızlı Oku'da okul numarasını tamamlayın.",
+        });
+      }
     }
     return {
       byNo,
+      missingNumberRows,
       matchedClassSubset,
       classMismatch,
       packetClasses: summary.classes,
@@ -2210,11 +2545,15 @@
       };
     }
 
-    if (opts.verifyName && pktRow.fullName && !areNamesCompatible(rowName, pktRow.fullName)) {
+    const nameEval = opts.verifyName
+      ? evaluateNameMatchForSameNumber(rowName, pktRow.fullName)
+      : { compatible: true, reason: "skipped", similarityPercent: 100 };
+    if (!nameEval.compatible) {
       return {
         ok: false,
         outcome: "MISMATCH",
-        error: "Ad Soyad uyuşmadığı için güvenlik nedeniyle aktarılmadı.",
+        similarityPercent: nameEval.similarityPercent,
+        error: `Ad Soyad uyuşmadığı için güvenlik nedeniyle aktarılmadı (e-Okul: "${rowName}" · Hızlı Oku: "${pktRow.fullName}" · Benzerlik %${nameEval.similarityPercent}).`,
       };
     }
 
@@ -2453,6 +2792,14 @@
     let mismatchStudents = 0;
     let skipped6000PlusStudents = 0;
     let unmatchedStudents = 0;
+    const missingNumberRowsAll = [];
+    for (const slotKey of validSlots) {
+      const missingForSlot = (indexBySlot[slotKey] && indexBySlot[slotKey].missingNumberRows) || [];
+      for (const mr of missingForSlot) {
+        missingNumberRowsAll.push(Object.assign({ slotKey }, mr));
+      }
+    }
+    const missingNumberCount = missingNumberRowsAll.length;
     let editableSlotCount = 0;
     let lockedNoticeSlotCount = 0;
 
@@ -2495,11 +2842,12 @@
         for (const slotKey of validSlots) {
           const pktRow = indexBySlot[slotKey].byNo.get(rowNo) || null;
           if (!pktRow) continue;
-          const nameOk =
-            !opts.verifyName || !pktRow.fullName || areNamesCompatible(rowName, pktRow.fullName);
-          if (!nameOk) {
+          const nameEval = opts.verifyName
+            ? evaluateNameMatchForSameNumber(rowName, pktRow.fullName)
+            : { compatible: true, reason: "skipped", similarityPercent: 100 };
+          if (!nameEval.compatible) {
             rowHasMismatch = true;
-            rowSlotMatches.push({ slotKey, pktRow, mismatch: true });
+            rowSlotMatches.push({ slotKey, pktRow, mismatch: true, nameEval });
           } else {
             rowHasAnyMatch = true;
             const isAbs =
@@ -2515,7 +2863,7 @@
             } else if (typeof pktRow.rawScore === "number" && pktRow.bonusDelta > 0) {
               sourceHints.push(`Ham ${pktRow.rawScore} (+${pktRow.bonusDelta} Ek)`);
             }
-            rowSlotMatches.push({ slotKey, pktRow, mismatch: false, isAbsentG: isAbs });
+            rowSlotMatches.push({ slotKey, pktRow, mismatch: false, isAbsentG: isAbs, nameEval });
           }
         }
       }
@@ -2561,11 +2909,23 @@
             note6.style.cssText = "font-size:10.5px;font-weight:700;color:#475569;";
             td.appendChild(note6);
           } else if (rowHasMismatch) {
+            const firstMis = rowSlotMatches.find((m) => m.mismatch);
+            const pktNm = firstMis && firstMis.pktRow && firstMis.pktRow.fullName ? firstMis.pktRow.fullName : "";
+            const simPct = firstMis && firstMis.nameEval ? firstMis.nameEval.similarityPercent : 0;
             const sp = doc.createElement("span");
             sp.textContent = "⚠ İsim Uyuşmadı — Aktarım Engellendi";
+            sp.title = pktNm
+              ? `e-Okul: ${rowName} | Hızlı Oku: ${pktNm} (Benzerlik: %${simPct})`
+              : "Ad Soyad uyuşmadığı için güvenlik nedeniyle aktarım engellendi.";
             sp.style.cssText =
-              "display:inline-block;padding:1px 6px;border-radius:4px;background:#be123c;color:#ffffff;font-size:10px;font-weight:800;";
+              "display:inline-block;padding:1px 6px;border-radius:4px;background:#be123c;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
             td.appendChild(sp);
+            if (pktNm) {
+              const misHint = doc.createElement("span");
+              misHint.textContent = `Hızlı Oku: ${pktNm}`;
+              misHint.style.cssText = "font-size:10.5px;font-weight:700;color:#b91c1c;";
+              td.appendChild(misHint);
+            }
           } else if (rowHasAnyMatch) {
             const okTag = doc.createElement("span");
             okTag.textContent = "✓ Eşleşti";
@@ -2742,6 +3102,7 @@
         ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;font-size:11px">Girmedi (G): ${absentStudents}</span>` : ""}
         ${skipped6000PlusStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#526071;color:#ffffff;font-weight:800;font-size:11px">6000+ Muaf: ${skipped6000PlusStudents}</span>` : ""}
         ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">İsim Uyuşmazlığı: ${mismatchStudents}</span>` : ""}
+        ${missingNumberCount > 0 ? `<span title="Okul numarası eksik olan notlar yanlış öğrenciye yazılmaması için otomatik eşleştirilmez; Hızlı Oku'da okul numarasını tamamlayın." style="padding:2px 6px;border-radius:5px;background:#b45309;color:#ffffff;font-weight:800;font-size:11px">⚠ Okul No Eksik (Aktarılmadı): ${missingNumberCount}</span>` : ""}
         ${unmatchedStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#1e293b;font-weight:700;font-size:11px">Notu Yok: ${unmatchedStudents}</span>` : ""}
         <span style="padding:2px 6px;border-radius:5px;background:${isReadOnlyMode || hasEokulLockNotice ? "#fffbeb" : "#ecfdf5"};color:${isReadOnlyMode || hasEokulLockNotice ? "#92400e" : "#065f46"};border:1px solid ${isReadOnlyMode || hasEokulLockNotice ? "#f59e0b" : "#34d399"};font-weight:800;font-size:11px">${
           isReadOnlyMode
@@ -2828,6 +3189,8 @@
       absentStudents,
       mismatchStudents,
       skipped6000PlusStudents,
+      missingNumberCount,
+      missingNumberRows: missingNumberRowsAll,
       unmatchedStudents,
       exclude6000Plus: opts.exclude6000Plus !== false,
       selectedSlots: validSlots,
@@ -2919,6 +3282,8 @@
     normalizeNo,
     isStudentNumber6000Plus,
     normalizeTrText,
+    stripIdentityPlaceholders,
+    evaluateNameMatchForSameNumber,
     areNamesCompatible,
     parseEokulClassLabel,
     formatDateTr,

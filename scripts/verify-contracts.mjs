@@ -853,4 +853,251 @@ test("20. Sınıfa ait not yoksa sade bilgilendirme gösterilir (Sınıf Uyuşma
   assert.doesNotMatch(bannerTxt, /'ye Geç|↪/);
 });
 
+test("21. Bitişik çift ön adlar, benzerlik toleransı, gerçek uyuşmazlık engeli ve okul no önceliği (v1.5.2)", () => {
+  // 1) Bitişik 1.+2. ön adlar (%100 kurgusal örnekler) her zaman %100 uyumlu sayılmalı
+  const glued1 = Core.evaluateNameMatchForSameNumber("CAN MERT YILMAZ", "CANMERT YILMAZ");
+  assert.equal(glued1.compatible, true);
+  assert.equal(glued1.reason, "glued_exact");
+  assert.equal(glued1.similarityPercent, 100);
+  assert.equal(glued1.spacingOnlyDiff, true);
+  assert.equal(Core.areNamesCompatible("CAN MERT YILMAZ", "CANMERT YILMAZ"), true);
+
+  const glued2 = Core.evaluateNameMatchForSameNumber("ECE NUR DEMİR", "ECENUR DEMİR");
+  assert.equal(glued2.compatible, true);
+  assert.equal(glued2.reason, "glued_exact");
+
+  const glued3 = Core.evaluateNameMatchForSameNumber("ADA POYRAZ KAYA", "ADAPOYRAZ KAYA");
+  assert.equal(glued3.compatible, true);
+  assert.equal(glued3.reason, "glued_exact");
+
+  // 2) Bitişik ön ad + 1 harf OCR farkı veya tek ön ad yazılması veya yer tutucu isim (numara tutarken)
+  const gluedOcr = Core.evaluateNameMatchForSameNumber("CAN MERT YILMAZ", "KANMERT YILMAZ");
+  assert.equal(gluedOcr.compatible, true);
+
+  const partialGiven = Core.evaluateNameMatchForSameNumber("CAN MERT YILMAZ", "CAN YILMAZ");
+  assert.equal(partialGiven.compatible, true);
+
+  const reversedOrder = Core.evaluateNameMatchForSameNumber("CAN MERT YILMAZ", "YILMAZ CAN MERT");
+  assert.equal(reversedOrder.compatible, true);
+
+  const placeholderPkt = Core.evaluateNameMatchForSameNumber("CAN MERT YILMAZ", "İsimsiz Öğrenci");
+  assert.equal(placeholderPkt.compatible, true);
+  assert.equal(placeholderPkt.reason, "empty_packet_name");
+
+  // 3) Gerçek kimlik çakışması (numara aynı olsa bile farklı kişi) hâlâ ENGELLENMELİ!
+  const trueMis1 = Core.evaluateNameMatchForSameNumber(
+    "ÖRNEK ÖĞRENCİ ÜÇ",
+    "UYUŞMAYAN TEST ÖĞRENCİSİ"
+  );
+  assert.equal(trueMis1.compatible, false);
+  assert.equal(trueMis1.reason, "true_mismatch");
+
+  const trueMis2 = Core.evaluateNameMatchForSameNumber("AHMET KAYA", "MEHMET DEMİR");
+  assert.equal(trueMis2.compatible, false);
+
+  const trueMis3 = Core.evaluateNameMatchForSameNumber("MEHMET KAYA", "MEHMET DEMİR");
+  assert.equal(trueMis3.compatible, false);
+
+  // 4) Kayıpsız liste karşılaştırmasında bitişik kayıt <-> boşluklu e-Okul kaydı "yeni+çıkan" değil "Ad Güncellendi" olmalı
+  const rosterDiff = Core.computeZeroLossRosterDiff(
+    [{ schoolNumber: "301", fullName: "CANMERT YILMAZ" }],
+    [{ schoolNumber: "301", fullName: "CAN MERT YILMAZ" }],
+    "6-E",
+    "28.12.2026 22:30"
+  );
+  assert.equal(rosterDiff.keptCount, 1);
+  assert.equal(rosterDiff.newCount, 0);
+  assert.equal(rosterDiff.missingPreservedCount, 0);
+  assert.equal(rosterDiff.nameUpdatedCount, 1);
+});
+
+test("22. e-Okul not aktarımında okul no zorunlu anahtardır: bitişik ön ad aktarılır, farklı/eksik no asla yazılmaz", () => {
+  function mkNode(tag, text = "") {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      value: "",
+      disabled: false,
+      readOnly: false,
+      className: "",
+      style: {},
+      dataset: {},
+      attrs: {},
+      children: [],
+      parentNode: null,
+      ownerDocument: null,
+      _text: text,
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      set innerHTML(v) {
+        this._text = String(v);
+      },
+      get innerHTML() {
+        return this._text;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      getAttribute(k) {
+        return this.attrs[k] ?? null;
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+      },
+      appendChild(ch) {
+        ch.parentNode = this;
+        ch.ownerDocument = this.ownerDocument;
+        this.children.push(ch);
+        return ch;
+      },
+      insertBefore(n, ref) {
+        n.parentNode = this;
+        n.ownerDocument = this.ownerDocument;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+      },
+      insertAdjacentElement(pos, n) {
+        if (pos === "afterend" && this.parentNode) {
+          n.parentNode = this.parentNode;
+          n.ownerDocument = this.ownerDocument;
+          const idx = this.parentNode.children.indexOf(this);
+          this.parentNode.children.splice(idx + 1, 0, n);
+        }
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      },
+      addEventListener() {},
+      dispatchEvent() {},
+      focus() {},
+      blur() {},
+      cloneNode(deep) {
+        const cp = mkNode(this.tagName, this._text);
+        cp.id = this.id;
+        cp.className = this.className;
+        cp.attrs = { ...this.attrs };
+        if (deep) for (const ch of this.children) cp.appendChild(ch.cloneNode(true));
+        return cp;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            const matchInput = sel.includes("input") && ch.tagName === "INPUT";
+            const matchSub =
+              sel === 'tr[data-ho-preview-subrow="1"]' &&
+              ch.tagName === "TR" &&
+              ch.getAttribute("data-ho-preview-subrow") === "1";
+            const matchPill =
+              sel.includes(".ho-inline-status-pill") &&
+              ch.className === "ho-inline-status-pill";
+            if (matchInput || matchSub || matchPill) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  }
+
+  const wrap = mkNode("div");
+  const tbl = mkNode("table");
+  tbl.id = "dgListem";
+  const tbody = mkNode("tbody");
+  tbl.appendChild(tbody);
+  wrap.appendChild(tbl);
+  const classSel = {
+    tagName: "SELECT",
+    selectedIndex: 0,
+    options: [{ value: "6e", textContent: "6. Sınıf / E Şubesi" }],
+  };
+  const doc = {
+    defaultView: { Event: function MockEvent(t) { this.type = t; } },
+    getElementById(id) {
+      if (id === "dgListem") return tbl;
+      if (id === "ddlSinifiSubesi") return classSel;
+      if (id === "ho-inline-preview-banner") {
+        return wrap.children.find((c) => c.id === "ho-inline-preview-banner") || null;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      return wrap.querySelectorAll(sel);
+    },
+    createElement(tag) {
+      const el = mkNode(tag);
+      el.ownerDocument = doc;
+      return el;
+    },
+  };
+  wrap.ownerDocument = doc;
+  tbl.ownerDocument = doc;
+  tbody.ownerDocument = doc;
+
+  const hdr = doc.createElement("tr");
+  hdr.appendChild(doc.createElement("td")); hdr.children[0].textContent = "Okul No";
+  hdr.appendChild(doc.createElement("td")); hdr.children[1].textContent = "Adı Soyadı";
+  hdr.appendChild(doc.createElement("td")); hdr.children[2].textContent = "1.Sınav";
+  tbody.appendChild(hdr);
+
+  const addRow = (no, nm) => {
+    const tr = doc.createElement("tr");
+    const tdNo = doc.createElement("td"); tdNo.textContent = no;
+    const tdNm = doc.createElement("td"); tdNm.textContent = nm;
+    const tdS1 = doc.createElement("td");
+    const inp = doc.createElement("input"); inp.type = "text";
+    tdS1.appendChild(inp);
+    tr.appendChild(tdNo); tr.appendChild(tdNm); tr.appendChild(tdS1);
+    tbody.appendChild(tr);
+    return { tr, inp };
+  };
+
+  const rGlued = addRow("401", "CAN MERT YILMAZ");
+  const rMismatch = addRow("402", "ÖRNEK ÖĞRENCİ İKİ");
+  const rDiffNo = addRow("403", "DENİZ ARSLAN");
+  const rMissingNoTarget = addRow("404", "SELİN ÇELİK");
+
+  const pkt = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "401", fullName: "CANMERT YILMAZ", className: "6-E", score: 94, status: "SCORED" },
+      { schoolNumber: "402", fullName: "BAMBAŞKA BİRİSİ", className: "6-E", score: 80, status: "SCORED" },
+      { schoolNumber: "999", fullName: "DENİZ ARSLAN", className: "6-E", score: 88, status: "SCORED" },
+      { schoolNumber: "", fullName: "SELİN ÇELİK", className: "6-E", score: 77, status: "MISSING_NO" },
+    ],
+  };
+
+  const pv = Core.renderInlinePreviewRows(doc, pkt, { selectedSlots: ["yazili_1"] });
+  assert.equal(pv.ok, true);
+  assert.equal(pv.matchedStudents, 1, "Bitişik ön adlı 401 uyarısız eşleşmeli");
+  assert.equal(pv.mismatchStudents, 1, "Gerçek isim çakışması olan 402 engellenmeli");
+  assert.equal(pv.missingNumberCount, 1, "Okul numarası eksik satır açıkça raporlanmalı");
+
+  const fill = Core.fillScoresIntoPage(doc, pkt, { skipAlreadyFilled: false });
+  assert.equal(fill.ok, true);
+  assert.equal(fill.filledCount, 1);
+  assert.equal(fill.mismatchCount, 1);
+  assert.equal(fill.missingNumberCount, 1);
+  assert.equal(rGlued.inp.value, "94", "401 bitişik ön adlı öğrenciye 94 yazılmalı");
+  assert.equal(rMismatch.inp.value, "", "402 gerçek kimlik uyuşmazlığı nedeniyle boş kalmalı");
+  assert.equal(rDiffNo.inp.value, "", "403 farklı okul numarası (999) nedeniyle ASLA yazılmamalı");
+  assert.equal(rMissingNoTarget.inp.value, "", "404 eksik okul numarası nedeniyle ASLA yazılmamalı");
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

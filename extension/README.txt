@@ -1,4 +1,4 @@
-HIZLI OKU <-> e-OKUL TARAYICI EKLENTISI (examAddOn v1.5.0 — Chrome / Edge / Firefox MV3 & Violentmonkey)
+HIZLI OKU <-> e-OKUL TARAYICI EKLENTISI (examAddOn v1.5.2 — Chrome / Edge / Firefox MV3 & Violentmonkey)
 Depo: https://github.com/berkdepo03/examAddOn
 ================================================================================
 

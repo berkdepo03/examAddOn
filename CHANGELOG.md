@@ -2,6 +2,17 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.5.2] - 2026-12-28
+### Okul Numarası Öncelikli Bütüncül Ad-Soyad Benzerliği & Bitişik Çift Ön Ad Toleransı
+- **Bitişik Çift Ön Adlarda Yanlış "İsim Uyuşmadı" Engellemesi Giderildi (`evaluateNameMatchForSameNumber`, `areNamesCompatible`):**
+  - Hızlı Oku Sonuç Analizi kimlik motorundaki kurallarla (Damerau-Levenshtein karakter benzerliği, boşluksuz harf dizisi eşitliği, bileşik/önek kelime kapsaması ve ters ad-soyad sırası) tam hizalı `evaluateNameMatchForSameNumber` değerlendiricisi eklendi.
+  - Okul numarası birebir eşleştiğinde birinci ve ikinci ön adın boşluksuz yapışması (ör. `"CAN MERT YILMAZ"` ↔ `"CANMERT YILMAZ"`), tek ön ad yazılması (`"CAN MERT YILMAZ"` ↔ `"CAN YILMAZ"`), yer tutucu ifadeler (`"İsimsiz Öğrenci"`, `"[okunaksız]"`) veya küçük el yazısı/OCR harf farkları artık hata olarak görülmez ve not aktarımı sorunsuz yapılır.
+- **Okul Numarası Önceliği ve Gerçek Kimlik Çakışması Koruması:**
+  - Okul numarası birincil anahtar olarak korundu: farklı numaralı öğrenciler asla çapraz eşleştirilmez, okul numarası boş/eksik (`MISSING_NO`) satırlar güvenlik nedeniyle otomatik yazılmaz ve önizleme üst şeridinde `⚠ Okul No Eksik (Aktarılmadı)` sayacıyla şeffafça bildirilir.
+  - Aynı okul numarasına rağmen soyadı ve ön adı tamamen ilgisiz gerçek kimlik çakışmalarında aktarım hâlâ engellenir ve satır altında `Hızlı Oku: <Paket Adı>` karşılaştırma bilgisi gösterilir.
+- **Kayıpsız Liste Farkı (`computeZeroLossRosterDiff`) Uyumluluğu:**
+  - Önceki kayıtta bitişik ön adlı kayıtlı öğrenci güncel e-Okul listesinde boşluklu geldiğinde artık yanlışlıkla "çıkan + yeni öğrenci" değil, aynı öğrenci olarak eşleşip `Ad Güncellendi` kaydıyla yerinde güncellenir.
+
 ## [1.5.1] - 2026-12-28
 ### Sade & Anlaşılır Öğretmen Bilgilendirmesi ("Sınıf Uyuşmazlığı" Hatası, Yönlendirme Düğmeleri ve Teknik JSON Dili Kaldırıldı)
 - **Yanıltıcı "⚠ Sınıf Uyuşmazlığı" Uyarısı ve Sınıf Yönlendirme Düğmeleri Kaldırıldı (`shared-eokul-core.js`):**
