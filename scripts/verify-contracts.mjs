@@ -688,4 +688,36 @@ test("17. Birleşik puan+ok düğmesi (90 ↑ -> 90 ✓), tr boyamama ve 6000+ v
   assert.equal(row6012.inp.value, "85");
 });
 
+test("18. Varsayılan otomasyon ve güvenlik ayarları (autoPullRoster & autoPreviewScores varsayılan açık)", () => {
+  assert.equal(Core.DEFAULT_USER_SETTINGS.autoPullRoster, true);
+  assert.equal(Core.DEFAULT_USER_SETTINGS.autoPreviewScores, true);
+  assert.equal(Core.DEFAULT_USER_SETTINGS.verifyName, true);
+  assert.equal(Core.DEFAULT_USER_SETTINGS.skipAlreadyFilled, true);
+  assert.equal(Core.DEFAULT_USER_SETTINGS.exclude6000Plus, true);
+  assert.equal(Core.DEFAULT_USER_SETTINGS.allowAbsentG, true);
+
+  const partial = Core.normalizeUserSettings({ autoPullRoster: false, exclude6000Plus: false });
+  assert.equal(partial.autoPullRoster, false);
+  assert.equal(partial.autoPreviewScores, true);
+  assert.equal(partial.exclude6000Plus, false);
+  assert.equal(partial.verifyName, true);
+});
+
+test("19. 3 simgeli sekme (Not Aktar · Liste Çek · Ayarlar), ? yardım/sürüm butonu ve hoUserSettings senkronizasyonu", () => {
+  const popupHtml = fs.readFileSync(path.join(PROJECT_ROOT, "extension", "popup.html"), "utf8");
+  assert.match(popupHtml, /data-tab="scores".*Not Aktar/);
+  assert.match(popupHtml, /data-tab="roster".*Liste Çek/);
+  assert.match(popupHtml, /data-tab="settings".*Ayarlar/);
+  assert.doesNotMatch(popupHtml, /data-tab="help"/, "Sürüm/Yardım ayrı sekme değil ? butonuyla açılmalı");
+  assert.match(popupHtml, /id="btn-toggle-help"[^>]*>\?<\/button>/);
+  assert.match(popupHtml, /id="set-auto-pull-roster"[^>]*checked/);
+  assert.match(popupHtml, /id="set-auto-preview-scores"[^>]*checked/);
+
+  const usSrc = fs.readFileSync(path.join(PROJECT_ROOT, "userscript", "examAddOn.user.js"), "utf8");
+  assert.match(usSrc, /"hoUserSettings"/);
+  assert.match(usSrc, /ho-help-toggle-btn/);
+  assert.match(usSrc, /ho-set-auto-pull/);
+  assert.match(usSrc, /ho-set-auto-preview/);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

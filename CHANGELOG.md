@@ -2,6 +2,17 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.5.0] - 2026-12-28
+### Otomatik Tarihli Liste Çekme, Otomatik Satır Altı Not Önizleme, ⚙️ Ayarlar Sekmesi, `?` Yardım/Sürüm Ekranı & Simgeli Sekmeler
+- **Otomatik Tarihli Sınıf Listesi Çekimi (`autoPullRoster: true`, Varsayılan: Açık):**
+  - e-Okul sayfası açıldığında aktif sınıfın öğrenci listesi otomatik çekilip tarih-saat damgasıyla (`DD.MM.YYYY HH:MM`) hafızaya kaydedilir; önceki kayıtlı listeyle fark (yeni gelen / listeden çıkan öğrenci) varsa en üst bilgilendirme alanında ve e-Okul sayfasında anında işaretlenir.
+- **Otomatik Satır Altı Not Önizleme (`autoPreviewScores: true`, Varsayılan: Açık):**
+  - Yüklü bir puan paketi varsa (veya Hızlı Oku'dan yeni puan paketi geldiğinde) her öğrencinin satır altında ilgili sütunda puanı otomatik gösterilir; **e-Okul kutularına aktarım yalnızca öğretmen tıkladığında** (`75 ↑` veya toplu `⬆ Kutulara Aktar`) gerçekleştirilir.
+- **3 Simgeli Ana Sekme + Başlıkta `?` Yardım & Sürüm Butonu (`content-eokul.js`, `popup.html/css/js`, `standalone/examAddOn-tek-dosya.html`):**
+  - Ana sekmeler simgeleriyle düzenlendi: **`📝 Not Aktar`**, **`👥 Liste Çek`**, **`⚙️ Ayarlar`**.
+  - Sürüm ve JSON sözleşmesi bilgisi ayrı sekme olmaktan çıkarılıp üst başlıktaki **`?`** butonuna taşındı; `?` görünümünde adım adım **Hızlı Kullanım Rehberi**, **Sürüm & JSON Veri Sözleşmesi** ve güvenlik ilkeleri birlikte sunulur.
+  - Tüm otomasyon ve güvenlik tercihleri (`autoPullRoster`, `autoPreviewScores`, `verifyName`, `skipAlreadyFilled`, `exclude6000Plus`, `allowAbsentG`) `hoUserSettings` altında kalıcı olarak saklanır ve Violentmonkey / MV3 sekmeleri arasında canlı senkronize olur.
+
 ## [1.4.2] - 2026-12-28
 ### Birleşik Tıklanabilir Puan + Ok Düğmesi (`75 ↑` → `75 ✓`), 6000+ Öğrenci Varsayılan Muafiyeti ve e-Okul Satır Renk Sabitleme
 - **Birleşik Puan + Aktar Düğmesi (`renderInlinePreviewRows`):**

@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.4.2
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.5.0
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -14,11 +14,50 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.4.2";
+  const EXTENSION_VERSION = "1.5.0";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
   const BRIDGE_PROTOCOL_VERSION = "1.1.0";
+
+  const DEFAULT_USER_SETTINGS = Object.freeze({
+    autoPullRoster: true,
+    autoPreviewScores: true,
+    verifyName: true,
+    skipAlreadyFilled: true,
+    exclude6000Plus: true,
+    allowAbsentG: true,
+  });
+
+  function normalizeUserSettings(raw) {
+    const src = raw && typeof raw === "object" ? raw : {};
+    return {
+      autoPullRoster:
+        typeof src.autoPullRoster === "boolean"
+          ? src.autoPullRoster
+          : DEFAULT_USER_SETTINGS.autoPullRoster,
+      autoPreviewScores:
+        typeof src.autoPreviewScores === "boolean"
+          ? src.autoPreviewScores
+          : DEFAULT_USER_SETTINGS.autoPreviewScores,
+      verifyName:
+        typeof src.verifyName === "boolean"
+          ? src.verifyName
+          : DEFAULT_USER_SETTINGS.verifyName,
+      skipAlreadyFilled:
+        typeof src.skipAlreadyFilled === "boolean"
+          ? src.skipAlreadyFilled
+          : DEFAULT_USER_SETTINGS.skipAlreadyFilled,
+      exclude6000Plus:
+        typeof src.exclude6000Plus === "boolean"
+          ? src.exclude6000Plus
+          : DEFAULT_USER_SETTINGS.exclude6000Plus,
+      allowAbsentG:
+        typeof src.allowAbsentG === "boolean"
+          ? src.allowAbsentG
+          : DEFAULT_USER_SETTINGS.allowAbsentG,
+    };
+  }
 
   const SCORE_PACKET_CONTRACT = Object.freeze({
     format: "hizli-oku.eokul.score-packet",
@@ -2691,6 +2730,8 @@
     BRIDGE_PROTOCOL_VERSION,
     SCORE_PACKET_CONTRACT,
     ROSTER_BUNDLE_CONTRACT,
+    DEFAULT_USER_SETTINGS,
+    normalizeUserSettings,
     SLOT_DEFINITIONS,
     getContractManifest,
     parseSemVer,

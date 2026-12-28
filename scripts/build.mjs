@@ -191,6 +191,7 @@ function buildViolentmonkeyUserscript(files, contract) {
   "use strict";
 
   const WATCHED_KEYS = [
+    "hoUserSettings",
     "hoScorePacket",
     "hoScorePacketsBySlot",
     "hoPulledRostersByClass",
@@ -617,14 +618,39 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
           </div>
         </div>
 
-          <div class="card">
-          <h2>⚡ examAddOn v${version} Kontrol Paneli</h2>
-          <div class="muted">Gerçek eklenti ve Violentmonkey betiğiyle birebir aynı <code>shared-eokul-core.js</code> ve versiyonlu JSON sözleşmesi ayrıştırıcısını çalıştırır.</div>
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px">
+            <div>
+              <h2>⚡ examAddOn v${version} Kontrol Paneli</h2>
+              <div class="muted">Gerçek eklenti ve Violentmonkey betiğiyle birebir aynı <code>shared-eokul-core.js</code> motorunu çalıştırır.</div>
+            </div>
+            <button type="button" class="btn btn-sky" id="btn-lab-toggle-help" title="Kullanım Rehberi, Sürüm &amp; JSON Sözleşmesi" style="border-radius:999px;width:30px;height:30px;padding:0;font-size:14px;font-weight:900;flex-shrink:0">?</button>
+          </div>
           <div id="lab-top-roster-alert" class="box hidden"></div>
 
-          <div class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
-            <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">1. Not Girişi</button>
-            <button type="button" class="nav-tab" data-ext-tab="roster" style="padding:6px 10px;font-size:12px">2. Liste Çek (Kayıpsız)</button>
+          <div id="lab-ext-tabs" class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
+            <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">📝 Not Aktar</button>
+            <button type="button" class="nav-tab" data-ext-tab="roster" style="padding:6px 10px;font-size:12px">👥 Liste Çek</button>
+            <button type="button" class="nav-tab" data-ext-tab="settings" style="padding:6px 10px;font-size:12px">⚙️ Ayarlar</button>
+          </div>
+
+          <div id="ext-pane-help" class="hidden">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:6px">
+              <strong>❓ Kullanım Rehberi &amp; Sürüm Bilgisi</strong>
+              <button type="button" class="btn" id="btn-lab-close-help" style="padding:4px 9px;font-size:11px">← Panele Dön</button>
+            </div>
+            <div class="box ok">
+              <strong>📘 Hızlı Kullanım Rehberi:</strong>
+              <ol style="margin:5px 0 0;padding-left:18px;font-size:11.5px">
+                <li><strong>📝 Not Aktar:</strong> Puan JSON yüklendiğinde <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden gösterilir; puan düğmesine (ör. <code>90 ↑</code>) tıklayarak tek tek veya toplu aktarabilirsiniz.</li>
+                <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa sınıf listesi tarih-saat ile hafızaya alınır ve değişiklikler (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir.</li>
+                <li><strong>⚙️ Ayarlar:</strong> Tüm otomasyon ve güvenlik tercihlerini dilediğiniz an açıp kapatabilirsiniz.</li>
+              </ol>
+            </div>
+            <div class="box">
+              <strong>📦 Sürüm &amp; JSON Sözleşmesi:</strong><br/>
+              Eklenti: <code>examAddOn v${version}</code> · Puan JSON: <code>v${contract.scorePacket.minVersion}–v${scoreVer}</code> · Liste JSON: <code>v${rosterVer}</code>
+            </div>
           </div>
 
           <div id="ext-pane-scores">
@@ -655,12 +681,6 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
               <div id="lab-loaded-slots-chips" style="display:flex;flex-wrap:wrap;gap:6px"></div>
             </div>
 
-            <label class="chk"><input type="checkbox" id="lab-chk-verify" checked /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
-            <label class="chk"><input type="checkbox" id="lab-chk-skip-filled" checked /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
-            <div class="box" style="padding:7px 9px;margin-top:6px">
-              <label class="chk" style="margin-top:0;align-items:flex-start"><input type="checkbox" id="lab-chk-exclude-6000" checked style="margin-top:2px" /> <span>6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)</span></label>
-              <div style="margin-top:3px;padding-left:20px;font-size:11px;color:#475569">Okul numarası <strong>6000 ve üzeri</strong> olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu / G aktarılmaz. Giriş yapmak isterseniz işareti kaldırabilirsiniz.</div>
-            </div>
             <label class="chk"><input type="checkbox" id="lab-chk-mismatch-test" /> Test: 3. öğrencide isim uyuşmazlığı simüle et</label>
 
             <div class="btn-row">
@@ -689,6 +709,17 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
             <div id="lab-roster-missing-list" class="list-scroll hidden"></div>
             <div id="lab-roster-export-row" class="btn-row hidden">
               <button type="button" class="btn btn-ok" id="btn-lab-dl-roster">💾 Hızlı Oku İçin Liste JSON İndir (v${rosterVer})</button>
+            </div>
+          </div>
+
+          <div id="ext-pane-settings" class="hidden">
+            <div class="box"><strong>⚙️ Otomasyon &amp; Güvenlik Ayarları</strong></div>
+            <div class="box" style="background:#ffffff">
+              <label class="chk" style="margin-top:0"><input type="checkbox" id="lab-chk-auto-pull" checked /> 🤖 Otomatik sınıf listesi çek (Varsayılan: Açık)</label>
+              <label class="chk"><input type="checkbox" id="lab-chk-auto-preview" checked /> 👁 Notları satır altında otomatik göster (Aktarım tıklanınca yapılır)</label>
+              <label class="chk"><input type="checkbox" id="lab-chk-verify" checked /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
+              <label class="chk"><input type="checkbox" id="lab-chk-skip-filled" checked /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
+              <label class="chk"><input type="checkbox" id="lab-chk-exclude-6000" checked /> 6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)</label>
             </div>
           </div>
         </div>
@@ -903,13 +934,49 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       });
     });
 
+    let labActiveExtTab = "scores";
+    let labHelpOpen = false;
+    function syncLabExtPanels() {
+      $("lab-ext-tabs").classList.toggle("hidden", labHelpOpen);
+      $("ext-pane-help").classList.toggle("hidden", !labHelpOpen);
+      ["scores", "roster", "settings"].forEach((id) => {
+        $("ext-pane-" + id).classList.toggle("hidden", labHelpOpen || labActiveExtTab !== id);
+      });
+    }
     document.querySelectorAll("[data-ext-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
-        const t = btn.getAttribute("data-ext-tab");
+        labActiveExtTab = btn.getAttribute("data-ext-tab") || "scores";
+        labHelpOpen = false;
         document.querySelectorAll("[data-ext-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-        $("ext-pane-scores").classList.toggle("hidden", t !== "scores");
-        $("ext-pane-roster").classList.toggle("hidden", t !== "roster");
+        syncLabExtPanels();
       });
+    });
+    $("btn-lab-toggle-help").addEventListener("click", () => {
+      labHelpOpen = !labHelpOpen;
+      syncLabExtPanels();
+    });
+    $("btn-lab-close-help").addEventListener("click", () => {
+      labHelpOpen = false;
+      syncLabExtPanels();
+    });
+
+    function runLabAutoPreviewIfEnabled() {
+      if (!$("lab-chk-auto-preview").checked) return;
+      const chosen = getSelectedLabSlots();
+      if (chosen.length === 0) return;
+      Core.renderInlinePreviewRows(getTargetDocument(), buildEffectiveLabPackets(), {
+        selectedSlots: chosen,
+        verifyName: $("lab-chk-verify").checked,
+        skipAlreadyFilled: $("lab-chk-skip-filled").checked,
+        allowAbsentG: true,
+        exclude6000Plus: $("lab-chk-exclude-6000").checked,
+        onExclude6000Change: (v) => { $("lab-chk-exclude-6000").checked = v; },
+      });
+    }
+
+    $("lab-chk-auto-preview").addEventListener("change", () => {
+      if ($("lab-chk-auto-preview").checked) runLabAutoPreviewIfEnabled();
+      else Core.clearInlinePreviewRows(getTargetDocument());
     });
 
     $("ddlSinifiSubesi").addEventListener("change", renderSandboxTable);
@@ -1275,7 +1342,13 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
     renderSandboxTable();
     renderScorePacketSummary();
-    refreshLabTopRosterAlert();
+    if ($("lab-chk-auto-pull").checked) {
+      $("btn-lab-pull-roster").click();
+      Core.clearRosterDiffHighlights(getTargetDocument());
+    } else {
+      refreshLabTopRosterAlert();
+    }
+    runLabAutoPreviewIfEnabled();
   })();
   </script>
 </body>

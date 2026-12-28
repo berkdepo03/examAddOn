@@ -1,7 +1,8 @@
 /*
- * Hızlı Oku ↔ e-Okul Popup Denetleyicisi (popup.js) — examAddOn v1.4.2
+ * Hızlı Oku ↔ e-Okul Popup Denetleyicisi (popup.js) — examAddOn v1.5.0
  * - Chrome, Edge ve Firefox (browser.* / chrome.*) uyumlu Promise sarmalayıcı kullanır.
- * - Gelen tüm Puan JSON dosyalarını ve canlı köprü paketlerini `Core.parseScorePacketByVersion` ile doğrular.
+ * - 3 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · ⚙️ Ayarlar) + başlıkta "?" Yardım/Sürüm görünümü.
+ * - Ayarlar `hoUserSettings` ile kalıcı olarak saklanır ve açık e-Okul sekmelerine anında iletilir.
  */
 (function initPopup() {
   "use strict";
@@ -16,8 +17,19 @@
 
   const state = {
     activeTab: null,
+    currentPane: "scores", // "scores" | "roster" | "settings"
+    helpOpen: false,
+    settings: Core ? Core.normalizeUserSettings() : {
+      autoPullRoster: true,
+      autoPreviewScores: true,
+      verifyName: true,
+      skipAlreadyFilled: true,
+      exclude6000Plus: true,
+      allowAbsentG: true,
+    },
     eokulInfo: null,
     rosterComparison: null,
+    lastRosterResult: null,
     scorePacket: null,
     scorePacketsBySlot: {},
     selectedSlots: ["yazili_1"],
@@ -170,6 +182,77 @@
       .replace(/"/g, "&quot;");
   }
 
+  function switchPane(paneId) {
+    state.currentPane = paneId;
+    state.helpOpen = false;
+    showGlobalMsg("", "ok");
+    renderVisibility();
+  }
+
+  function renderVisibility() {
+    const nav = $("main-tabs-nav");
+    const helpBtn = $("btn-toggle-help");
+    if (nav) nav.classList.toggle("hidden", state.helpOpen);
+    if (helpBtn) helpBtn.classList.toggle("active", state.helpOpen);
+
+    ["scores", "roster", "settings"].forEach((p) => {
+      const el = $(`pane-${p}`);
+      if (el) el.classList.toggle("hidden", state.helpOpen || state.currentPane !== p);
+    });
+    const helpEl = $("pane-help");
+    if (helpEl) helpEl.classList.toggle("hidden", !state.helpOpen);
+
+    document.querySelectorAll(".tab").forEach((btn) => {
+      btn.classList.toggle("active", btn.getAttribute("data-tab") === state.currentPane);
+    });
+
+    const topBanner = $("roster-top-banner");
+    if (topBanner && state.helpOpen) {
+      topBanner.classList.add("hidden");
+    } else {
+      renderTopRosterBanner();
+    }
+  }
+
+  function syncSettingsInputs() {
+    const s = state.settings;
+    if ($("set-auto-pull-roster")) $("set-auto-pull-roster").checked = s.autoPullRoster;
+    if ($("set-auto-preview-scores")) $("set-auto-preview-scores").checked = s.autoPreviewScores;
+    if ($("set-verify-name")) $("set-verify-name").checked = s.verifyName;
+    if ($("set-skip-filled")) $("set-skip-filled").checked = s.skipAlreadyFilled;
+    if ($("set-exclude-6000")) $("set-exclude-6000").checked = s.exclude6000Plus;
+    if ($("set-allow-g")) $("set-allow-g").checked = s.allowAbsentG;
+
+    const scoresChips = $("scores-settings-chips");
+    if (scoresChips) {
+      scoresChips.innerHTML = `
+        <span class="chip" style="background:${s.autoPreviewScores ? "#047857" : "#e2e8f0"};color:${s.autoPreviewScores ? "#ffffff" : "#0f172a"}">👁 Oto Önizleme: ${s.autoPreviewScores ? "Açık" : "Kapalı"}</span>
+        <span class="chip" style="background:${s.exclude6000Plus ? "#0369a1" : "#e2e8f0"};color:${s.exclude6000Plus ? "#ffffff" : "#0f172a"}">6000+ Muaf: ${s.exclude6000Plus ? "Açık" : "Kapalı"}</span>
+        <span class="chip">Dolu Koru: ${s.skipAlreadyFilled ? "Açık" : "Kapalı"}</span>
+      `;
+    }
+    const rosterPill = $("roster-auto-pill");
+    if (rosterPill) {
+      rosterPill.textContent = `🤖 Otomatik Liste Çekimi: ${s.autoPullRoster ? "Açık" : "Kapalı"}`;
+      rosterPill.style.background = s.autoPullRoster ? "#047857" : "#e2e8f0";
+      rosterPill.style.color = s.autoPullRoster ? "#ffffff" : "#0f172a";
+    }
+  }
+
+  async function updateSettings(patch) {
+    state.settings = Core
+      ? Core.normalizeUserSettings(Object.assign({}, state.settings, patch || {}))
+      : Object.assign({}, state.settings, patch || {});
+    await storageSet({ hoUserSettings: state.settings });
+    if (state.activeTab && state.activeTab.id) {
+      await sendTabMessage(state.activeTab.id, {
+        type: "EOKUL_APPLY_SETTINGS",
+        settings: state.settings,
+      });
+    }
+    syncSettingsInputs();
+  }
+
   function renderContractInfo() {
     if (!Core) return;
     const contract = Core.getContractManifest();
@@ -177,7 +260,7 @@
     const box = $("contract-info-box");
     if (box) {
       box.innerHTML = `
-        <strong>Sürüm &amp; JSON Veri Sözleşmesi:</strong>
+        <strong>📦 Sürüm &amp; JSON Veri Sözleşmesi:</strong>
         <ul>
           <li><strong>Eklenti Sürümü:</strong> <code>examAddOn v${escapeHtml(contract.extensionVersion)}</code></li>
           <li><strong>Desteklenen Puan Paketi JSON:</strong> <code>${escapeHtml(contract.scorePacket.format)}</code> (<code>v${escapeHtml(contract.scorePacket.minVersion)} – v${escapeHtml(contract.scorePacket.maxKnownVersion)}</code>, Ana Sürüm <code>v${contract.scorePacket.supportedMajor}</code>)</li>
@@ -192,6 +275,10 @@
   function renderTopRosterBanner() {
     const el = $("roster-top-banner");
     if (!el) return;
+    if (state.helpOpen) {
+      el.className = "box hidden";
+      return;
+    }
     const cmp = state.rosterComparison;
     if (!cmp || !cmp.ok || !cmp.diff) {
       el.className = "box hidden";
@@ -205,6 +292,7 @@
       (savedRec && (savedRec.extractedDateTimeTr || savedRec.extractedDateTr)) ||
       b.referenceDateTimeTr ||
       "";
+    const wasAuto = Boolean(state.lastRosterResult && state.lastRosterResult.ok && state.lastRosterResult.autoTriggered);
 
     if (d.hadPrevious && d.hasChanges) {
       const newPrev = (d.newlyAdded || [])
@@ -218,8 +306,8 @@
       el.className = "box warn";
       el.innerHTML = `
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
-          <strong>🔔 Sınıf Listesinde Değişiklik Var!</strong>
-          ${lastDate ? `<span class="chip">Son Kayıt: ${escapeHtml(lastDate)}</span>` : ""}
+          <strong>🔔 ${wasAuto ? "Otomatik Çekimde Değişiklik Tespit Edildi!" : "Sınıf Listesinde Değişiklik Var!"}</strong>
+          ${lastDate ? `<span class="chip">📅 ${escapeHtml(lastDate)}</span>` : ""}
         </div>
         <div class="chips" style="margin-top:4px">
           ${d.newCount > 0 ? `<span class="chip" style="background:#047857;color:#ffffff">+${d.newCount} Yeni Öğrenci</span>` : ""}
@@ -231,7 +319,10 @@
       `;
     } else if (d.hadPrevious) {
       el.className = "box ok";
-      el.innerHTML = `<strong>✓ Sınıf Listesi Güncel — Değişiklik Yok</strong>${lastDate ? ` <span class="chip">📅 ${escapeHtml(lastDate)}</span>` : ""}<div style="font-size:11px;margin-top:2px">${escapeHtml(cmp.extracted.className)} (${d.incomingCount} aktif öğr.)</div>`;
+      el.innerHTML = `<strong>✓ ${wasAuto ? "Otomatik Çekildi — Değişiklik Yok" : "Sınıf Listesi Güncel — Değişiklik Yok"}</strong>${lastDate ? ` <span class="chip">📅 ${escapeHtml(lastDate)}</span>` : ""}<div style="font-size:11px;margin-top:2px">${escapeHtml(cmp.extracted.className)} (${d.incomingCount} aktif öğr.)</div>`;
+    } else if (wasAuto && savedRec) {
+      el.className = "box ok";
+      el.innerHTML = `<strong>🤖 İlk Liste Otomatik Çekildi</strong> <span class="chip">📅 ${escapeHtml(lastDate)}</span><div style="font-size:11px;margin-top:2px">${escapeHtml(savedRec.className)} (${savedRec.studentCount} aktif öğr.) tarih damgasıyla kaydedildi.</div>`;
     } else {
       el.className = "box";
       el.innerHTML = `<strong>📅 Henüz Kayıtlı Liste Yok:</strong> ${escapeHtml(cmp.extracted.className)} (${cmp.extracted.studentCount} öğr.). İlk tarihli çekimi alarak değişiklikleri takip edebilirsiniz.`;
@@ -240,7 +331,8 @@
 
   function renderUI() {
     renderContractInfo();
-    renderTopRosterBanner();
+    syncSettingsInputs();
+    renderVisibility();
 
     const badge = $("tab-badge");
     const info = state.eokulInfo;
@@ -292,7 +384,7 @@
     } else {
       pktBox.className = "box warn";
       pktBox.textContent =
-        "Henüz puan paketi yok. 'Hızlı Oku'dan Doğrudan Çek' butonuna basın veya versiyonlu JSON dosyası yükleyin.";
+        "Henüz puan paketi yok. 'Hızlı Oku'dan Canlı Çek' butonuna basın veya versiyonlu JSON dosyası yükleyin.";
     }
 
     const loadedBox = $("loaded-slots-box");
@@ -392,10 +484,14 @@
     const tabs = await queryTabs({ active: true, currentWindow: true });
     state.activeTab = tabs[0] || null;
     const stored = await storageGet([
+      "hoUserSettings",
       "hoScorePacket",
       "hoScorePacketsBySlot",
       "hoPulledRostersByClass",
     ]);
+    if (Core) {
+      state.settings = Core.normalizeUserSettings(stored.hoUserSettings);
+    }
     state.scorePacketsBySlot = {};
     for (const [k, pkt] of Object.entries(stored.hoScorePacketsBySlot || {})) {
       registerScorePacketForSlot(pkt, k);
@@ -418,21 +514,54 @@
       });
       state.eokulInfo = res && res.ok ? res.info : null;
       state.rosterComparison = res && res.ok ? res.rosterComparison || null : null;
+      state.lastRosterResult = res && res.ok ? res.lastRosterResult || null : null;
+      if (res && res.ok && res.settings && Core) {
+        state.settings = Core.normalizeUserSettings(res.settings);
+      }
     }
     renderUI();
   }
 
+  // Sekme & ? Yardım geçişleri
   document.querySelectorAll(".tab").forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.getAttribute("data-tab");
-      document.querySelectorAll(".tab").forEach((b) => b.classList.remove("active"));
-      btn.classList.add("active");
-      ["scores", "roster", "help"].forEach((p) => {
-        const el = $(`pane-${p}`);
-        if (el) el.classList.toggle("hidden", p !== target);
-      });
-      showGlobalMsg("", "ok");
+      switchPane(btn.getAttribute("data-tab") || "scores");
     });
+  });
+  $("btn-toggle-help").addEventListener("click", () => {
+    state.helpOpen = !state.helpOpen;
+    renderVisibility();
+  });
+  $("btn-close-help").addEventListener("click", () => {
+    state.helpOpen = false;
+    renderVisibility();
+  });
+  $("btn-scores-open-settings").addEventListener("click", () => switchPane("settings"));
+  $("btn-roster-open-settings").addEventListener("click", () => switchPane("settings"));
+
+  // Ayarlar sekmesi
+  $("set-auto-pull-roster").addEventListener("change", (e) => {
+    void updateSettings({ autoPullRoster: e.target.checked });
+  });
+  $("set-auto-preview-scores").addEventListener("change", (e) => {
+    void updateSettings({ autoPreviewScores: e.target.checked });
+  });
+  $("set-verify-name").addEventListener("change", (e) => {
+    void updateSettings({ verifyName: e.target.checked });
+  });
+  $("set-skip-filled").addEventListener("change", (e) => {
+    void updateSettings({ skipAlreadyFilled: e.target.checked });
+  });
+  $("set-exclude-6000").addEventListener("change", (e) => {
+    void updateSettings({ exclude6000Plus: e.target.checked });
+  });
+  $("set-allow-g").addEventListener("change", (e) => {
+    void updateSettings({ allowAbsentG: e.target.checked });
+  });
+  $("btn-reset-settings").addEventListener("click", async () => {
+    if (!Core) return;
+    await updateSettings(Core.DEFAULT_USER_SETTINGS);
+    showGlobalMsg("Varsayılan otomasyon ve güvenlik ayarları geri yüklendi.", "ok");
   });
 
   $("sel-slot").addEventListener("change", () => renderUI());
@@ -538,10 +667,10 @@
       packetsBySlot: state.scorePacketsBySlot,
       options: {
         selectedSlots: targetSlots,
-        verifyName: $("chk-verify-name").checked,
-        skipAlreadyFilled: $("chk-skip-filled").checked,
-        allowAbsentG: true,
-        exclude6000Plus: $("chk-exclude-6000") ? $("chk-exclude-6000").checked : true,
+        verifyName: state.settings.verifyName,
+        skipAlreadyFilled: state.settings.skipAlreadyFilled,
+        allowAbsentG: state.settings.allowAbsentG,
+        exclude6000Plus: state.settings.exclude6000Plus,
       },
     });
     const outBox = $("fill-result-box");
@@ -570,10 +699,10 @@
       packetsBySlot: state.scorePacketsBySlot,
       selectedSlots: targetSlots,
       options: {
-        verifyName: $("chk-verify-name").checked,
-        skipAlreadyFilled: $("chk-skip-filled").checked,
-        allowAbsentG: true,
-        exclude6000Plus: $("chk-exclude-6000") ? $("chk-exclude-6000").checked : true,
+        verifyName: state.settings.verifyName,
+        skipAlreadyFilled: state.settings.skipAlreadyFilled,
+        allowAbsentG: state.settings.allowAbsentG,
+        exclude6000Plus: state.settings.exclude6000Plus,
       },
     });
     const outBox = $("fill-result-box");
@@ -672,6 +801,7 @@
     }
     state.pulledMap[res.record.classKey] = res.record;
     state.lastDiff = res.diff;
+    state.lastRosterResult = res;
     if (res.comparison) state.rosterComparison = res.comparison;
     renderRosterDiffDetails(
       res.diff,
@@ -735,6 +865,7 @@
   });
   $("btn-confirm-clear-roster").addEventListener("click", async () => {
     state.pulledMap = {};
+    state.lastRosterResult = null;
     await storageSet({
       hoPulledRostersByClass: {},
       hoLastPulledRoster: null,

@@ -1,8 +1,10 @@
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.4.2
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.5.0
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
- * - Gelen her Puan JSON paketini `Core.parseScorePacketByVersion` ile versiyon ve uyumluluk kontrolünden geçirir.
- * - Chrome, Edge ve Firefox Manifest V3 + Violentmonkey / Tampermonkey (.user.js) ile tam uyumludur.
+ * - Varsayılan olarak açık otomasyonlar (Ayarlar sekmesinden kapatılabilir):
+ *   1) Otomatik tarihli & kayıpsız sınıf listesi çekme (`autoPullRoster: true`)
+ *   2) Yüklü not paketini satır altında otomatik önizleme (`autoPreviewScores: true`; kutulara aktarım yalnızca tıklanınca yapılır!)
+ * - 3 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · ⚙️ Ayarlar) + başlıkta ? (Kullanım Rehberi & Sürüm).
  */
 (function initEokulContentBridge() {
   "use strict";
@@ -93,6 +95,9 @@
     );
   }
 
+  let hasRunAutoPullOnThisPage = false;
+  let selfRosterWriteInFlight = false;
+
   async function compareCurrentClassRoster(applyOnPage) {
     const stored = await storageGet([
       "hoPulledRostersByClass",
@@ -113,7 +118,8 @@
     return { ok: true, comparison, pageMarkResult };
   }
 
-  async function pullAndStoreCurrentClassRoster() {
+  async function pullAndStoreCurrentClassRoster(opts) {
+    const options = Object.assign({ autoTriggered: false }, opts || {});
     const stored = await storageGet([
       "hoPulledRostersByClass",
       "hoSiteRostersByClass",
@@ -146,12 +152,14 @@
         hasChanges: diff.hasChanges,
         newCount: diff.newCount,
         missingPreservedCount: diff.missingPreservedCount,
+        autoPulled: Boolean(options.autoTriggered),
       },
       ...prevHistory,
     ].slice(0, 10);
 
     const record = Object.assign({}, extracted, {
       classKey,
+      autoPulled: Boolean(options.autoTriggered),
       hasChanges: diff.hasChanges,
       comparedAgainstSource: baseline.source,
       comparedAgainstLabel: baseline.sourceLabel,
@@ -177,19 +185,30 @@
     });
 
     pulledMap[classKey] = record;
-    await storageSet({
-      hoPulledRostersByClass: pulledMap,
-      hoLastPulledRoster: record,
-    });
+    selfRosterWriteInFlight = true;
+    try {
+      await storageSet({
+        hoPulledRostersByClass: pulledMap,
+        hoLastPulledRoster: record,
+      });
+    } finally {
+      setTimeout(() => {
+        selfRosterWriteInFlight = false;
+      }, 250);
+    }
 
-    // e-Okul sayfasında yeni gelen ve listeden çıkan öğrencileri anında işaretle
-    const pageMarkResult = Core.renderRosterDiffHighlightsOnPage(
-      document,
-      comparison
-    );
+    // Otomatik çekimde yalnızca değişiklik varsa (veya manuel çekimde her zaman) sayfa üstü / satır içi işaretleme yap
+    let pageMarkResult = null;
+    if (!options.autoTriggered || diff.hasChanges) {
+      pageMarkResult = Core.renderRosterDiffHighlightsOnPage(
+        document,
+        comparison
+      );
+    }
 
     return {
       ok: true,
+      autoTriggered: Boolean(options.autoTriggered),
       record,
       diff,
       baseline,
@@ -199,17 +218,148 @@
     };
   }
 
+  // Sayfa içi yüzen mini kontrol paneli (Shadow DOM ile e-Okul CSS'inden %100 izole!)
+  const host = document.createElement("div");
+  host.id = "hizli-oku-eokul-dock-host";
+  host.style.cssText =
+    "position:fixed;right:14px;bottom:14px;z-index:2147483640;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;";
+  document.body.appendChild(host);
+
+  const shadow = host.attachShadow({ mode: "open" });
+  const uiState = {
+    open: false,
+    helpOpen: false,
+    tab: "scores", // "scores" | "roster" | "settings"
+    slotKey: "yazili_1",
+    selectedPreviewSlots: ["yazili_1"],
+    settings: Core.normalizeUserSettings(),
+    scorePacket: null,
+    scorePacketsBySlot: {},
+    pulledMap: {},
+    siteMap: {},
+    liveRosterComparison: null,
+    lastPreviewResult: null,
+    lastFillResult: null,
+    lastRosterResult: null,
+    confirmClearCache: false,
+    notice: "",
+    noticeTone: "info",
+  };
+
+  function getEffectiveSelectedSlots() {
+    const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
+    const chosen = uiState.selectedPreviewSlots.filter((k) =>
+      loadedKeys.includes(k)
+    );
+    return chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
+  }
+
+  async function saveSettingsPatch(patch) {
+    const prev = uiState.settings;
+    uiState.settings = Core.normalizeUserSettings(
+      Object.assign({}, prev, patch || {})
+    );
+    await storageSet({ hoUserSettings: uiState.settings });
+
+    // Otomatik liste çekme yeni açıldıysa bu sayfa için hemen çek
+    if (!prev.autoPullRoster && uiState.settings.autoPullRoster && !hasRunAutoPullOnThisPage) {
+      await runAutoPullIfEnabled();
+    }
+
+    // Otomatik satır altı önizleme açıldıysa hemen göster; kapatıldıysa temizle
+    if (prev.autoPreviewScores !== uiState.settings.autoPreviewScores) {
+      if (uiState.settings.autoPreviewScores) {
+        runAutoInlineScorePreview();
+      } else {
+        Core.clearInlinePreviewRows(document);
+        uiState.lastPreviewResult = null;
+      }
+    } else if (
+      document.getElementById("ho-inline-preview-banner") &&
+      (prev.exclude6000Plus !== uiState.settings.exclude6000Plus ||
+        prev.verifyName !== uiState.settings.verifyName ||
+        prev.skipAlreadyFilled !== uiState.settings.skipAlreadyFilled ||
+        prev.allowAbsentG !== uiState.settings.allowAbsentG)
+    ) {
+      runInlineScorePreview(false);
+    }
+
+    renderDock();
+  }
+
+  function runInlineScorePreview(isAuto) {
+    const targetSlots = getEffectiveSelectedSlots();
+    if (targetSlots.length === 0) return null;
+    const info = Core.detectEokulPage(document);
+    if (!info.hasTable) return null;
+
+    const res = Core.renderInlinePreviewRows(
+      document,
+      uiState.scorePacketsBySlot,
+      {
+        selectedSlots: targetSlots,
+        verifyName: uiState.settings.verifyName,
+        skipAlreadyFilled: uiState.settings.skipAlreadyFilled,
+        allowAbsentG: uiState.settings.allowAbsentG,
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+        onExclude6000Change: (nextVal) => {
+          void saveSettingsPatch({ exclude6000Plus: nextVal });
+        },
+      }
+    );
+    uiState.lastPreviewResult = res;
+    if (!isAuto) {
+      uiState.notice = res.ok ? "" : res.error;
+      uiState.noticeTone = res.ok ? "ok" : "err";
+    }
+    return res;
+  }
+
+  function runAutoInlineScorePreview() {
+    if (!uiState.settings.autoPreviewScores) return null;
+    return runInlineScorePreview(true);
+  }
+
+  async function runAutoPullIfEnabled() {
+    if (!uiState.settings.autoPullRoster || hasRunAutoPullOnThisPage) return null;
+    const info = Core.detectEokulPage(document);
+    if (!info.hasTable || info.studentRowCount === 0) return null;
+    hasRunAutoPullOnThisPage = true;
+    const res = await pullAndStoreCurrentClassRoster({ autoTriggered: true });
+    if (res && res.ok) {
+      uiState.pulledMap[res.record.classKey] = res.record;
+      uiState.lastRosterResult = res;
+      // Önceki kayıtla kıyaslama bilgisini koru ki yeni/çıkan öğrenci uyarısı görünür kalsın!
+      uiState.liveRosterComparison = res.comparison;
+    }
+    return res;
+  }
+
   if (extApi && extApi.runtime && extApi.runtime.onMessage) {
     extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg !== "object") return false;
       if (msg.type === "EOKUL_INSPECT_PAGE") {
+        // Eğer bu sayfada otomatik çekim zaten çalıştıysa onun değişiklik karşılaştırmasını koru!
+        if (uiState.liveRosterComparison && uiState.liveRosterComparison.ok) {
+          sendResponse({
+            ok: true,
+            info: Core.detectEokulPage(document),
+            contract: Core.getContractManifest(),
+            settings: uiState.settings,
+            rosterComparison: uiState.liveRosterComparison,
+            lastRosterResult: uiState.lastRosterResult,
+          });
+          return false;
+        }
         compareCurrentClassRoster(false)
           .then((cmpRes) => {
             sendResponse({
               ok: true,
               info: Core.detectEokulPage(document),
               contract: Core.getContractManifest(),
+              settings: uiState.settings,
               rosterComparison: cmpRes && cmpRes.ok ? cmpRes.comparison : null,
+              lastRosterResult: uiState.lastRosterResult,
             });
           })
           .catch(() => {
@@ -217,14 +367,22 @@
               ok: true,
               info: Core.detectEokulPage(document),
               contract: Core.getContractManifest(),
+              settings: uiState.settings,
               rosterComparison: null,
+              lastRosterResult: uiState.lastRosterResult,
             });
           });
         return true;
       }
       if (msg.type === "EOKUL_COMPARE_ROSTER") {
         compareCurrentClassRoster(msg.highlightOnPage !== false)
-          .then((res) => sendResponse(res))
+          .then((res) => {
+            if (res && res.ok && res.comparison) {
+              uiState.liveRosterComparison = res.comparison;
+              renderDock();
+            }
+            sendResponse(res);
+          })
           .catch((err) =>
             sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
           );
@@ -256,11 +414,15 @@
           msg.packetsBySlot || msg.packet,
           msg.options
         );
+        uiState.lastPreviewResult = res;
+        renderDock();
         sendResponse(res);
         return false;
       }
       if (msg.type === "EOKUL_CLEAR_INLINE_PREVIEW") {
         const removed = Core.clearInlinePreviewRows(document);
+        uiState.lastPreviewResult = null;
+        renderDock();
         sendResponse({ ok: true, removed });
         return false;
       }
@@ -275,8 +437,24 @@
         return false;
       }
       if (msg.type === "EOKUL_PULL_ROSTER") {
-        pullAndStoreCurrentClassRoster()
-          .then((res) => sendResponse(res))
+        pullAndStoreCurrentClassRoster({ autoTriggered: false })
+          .then((res) => {
+            if (res && res.ok) {
+              uiState.pulledMap[res.record.classKey] = res.record;
+              uiState.lastRosterResult = res;
+              uiState.liveRosterComparison = res.comparison;
+              renderDock();
+            }
+            sendResponse(res);
+          })
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      if (msg.type === "EOKUL_APPLY_SETTINGS") {
+        saveSettingsPatch(msg.settings || {})
+          .then(() => sendResponse({ ok: true, settings: uiState.settings }))
           .catch((err) =>
             sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
           );
@@ -285,35 +463,6 @@
       return false;
     });
   }
-
-  // Sayfa içi yüzen mini kontrol paneli (Shadow DOM ile e-Okul CSS'inden %100 izole!)
-  const host = document.createElement("div");
-  host.id = "hizli-oku-eokul-dock-host";
-  host.style.cssText =
-    "position:fixed;right:14px;bottom:14px;z-index:2147483640;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;";
-  document.body.appendChild(host);
-
-  const shadow = host.attachShadow({ mode: "open" });
-  const uiState = {
-    open: false,
-    tab: "scores",
-    slotKey: "yazili_1",
-    selectedPreviewSlots: ["yazili_1"],
-    verifyName: true,
-    skipAlreadyFilled: true,
-    exclude6000Plus: true,
-    scorePacket: null,
-    scorePacketsBySlot: {},
-    pulledMap: {},
-    siteMap: {},
-    liveRosterComparison: null,
-    lastPreviewResult: null,
-    lastFillResult: null,
-    lastRosterResult: null,
-    confirmClearCache: false,
-    notice: "",
-    noticeTone: "info",
-  };
 
   function syncPacketIntoSlotMap(rawPkt, preferredSlot) {
     const parsed = Core.parseScorePacketByVersion(rawPkt, {
@@ -365,12 +514,15 @@
 
   async function hydrateFromStorage() {
     const data = await storageGet([
+      "hoUserSettings",
       "hoScorePacket",
       "hoScorePacketsBySlot",
       "hoPulledRostersByClass",
       "hoSiteRostersByClass",
       "hoLastPulledRoster",
     ]);
+    uiState.settings = Core.normalizeUserSettings(data.hoUserSettings);
+
     const rawMap = Object.assign(
       {},
       window.__HIZLI_OKU_INITIAL_SCORE_PACKETS__ || {},
@@ -392,7 +544,19 @@
     }
     uiState.pulledMap = data.hoPulledRostersByClass || {};
     uiState.siteMap = data.hoSiteRostersByClass || {};
-    refreshLiveRosterComparison(true);
+
+    // 1) Varsayılan açık: Otomatik tarihli liste çekme (veya kapalıysa yalnızca karşılaştırma)
+    if (uiState.settings.autoPullRoster) {
+      await runAutoPullIfEnabled();
+    } else {
+      refreshLiveRosterComparison(true);
+    }
+
+    // 2) Varsayılan açık: Yüklü puan paketi varsa satır altında otomatik önizleme (aktarım yalnızca tıklanınca!)
+    if (uiState.settings.autoPreviewScores && Object.keys(uiState.scorePacketsBySlot).length > 0) {
+      runAutoInlineScorePreview();
+    }
+
     renderDock();
   }
 
@@ -404,6 +568,7 @@
       (sum, item) => sum + (item.studentCount || 0),
       0
     );
+    const s = uiState.settings;
 
     const styleCss = `
       * { box-sizing: border-box; }
@@ -416,8 +581,8 @@
       }
       .fab:hover { background: #075985; }
       .panel {
-        width: min(378px, calc(100vw - 24px));
-        max-height: min(84vh, 640px);
+        width: min(386px, calc(100vw - 24px));
+        max-height: min(85vh, 660px);
         display: flex; flex-direction: column;
         background: #ffffff; color: #0f172a;
         border: 2px solid #0369a1; border-radius: 12px;
@@ -428,6 +593,7 @@
         display: flex; align-items: center; justify-content: space-between; gap: 8px;
         padding: 9px 11px; background: #0369a1; color: #ffffff;
       }
+      .head-actions { display: flex; align-items: center; gap: 5px; flex-shrink: 0; }
       .head-title { font-size: 13px; font-weight: 800; line-height: 1.2; }
       .head-sub { font-size: 10.5px; color: #f0f9ff; }
       .icon-btn {
@@ -435,15 +601,25 @@
         border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 800; cursor: pointer;
       }
       .icon-btn:hover { background: #0c4a6e; }
+      .icon-btn.help-btn {
+        width: 26px; height: 24px; padding: 0; display: inline-flex;
+        align-items: center; justify-content: center; border-radius: 999px;
+        font-size: 13px; font-weight: 900;
+      }
+      .icon-btn.help-btn.active {
+        background: #ffffff; color: #0369a1; border-color: #ffffff;
+      }
       .tabs {
         display: flex; flex-wrap: wrap; gap: 4px;
         padding: 6px 8px; background: #f1f5f9; border-bottom: 1px solid #cbd5e1;
       }
       .tab {
-        flex: 1 1 auto; padding: 6px 8px; border-radius: 7px;
-        border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a;
+        flex: 1 1 auto; display: inline-flex; align-items: center; justify-content: center; gap: 4px;
+        padding: 6px 8px; border-radius: 7px;
+        border: 1px solid #94a3b8; background: #ffffff; color: #0f172a;
         font-size: 11.5px; font-weight: 800; cursor: pointer; text-align: center;
       }
+      .tab:hover { background: #e2e8f0; }
       .tab.active { background: #0369a1; border-color: #075985; color: #ffffff; }
       .body { padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
       .meta-bar {
@@ -467,13 +643,21 @@
       .box.ok { background: #ecfdf5; border-color: #34d399; color: #064e3b; }
       .box.warn { background: #fffbeb; border-color: #f59e0b; color: #78350f; }
       .box.err { background: #fff1f2; border-color: #fb7185; color: #881337; }
+      .setting-card {
+        padding: 8px 9px; border-radius: 8px; border: 1px solid #cbd5e1;
+        background: #ffffff; color: #0f172a;
+      }
+      .setting-desc {
+        margin-top: 3px; padding-left: 20px; font-size: 10.5px; color: #334155; line-height: 1.38;
+      }
       label.field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 800; color: #1e293b; }
       select {
         width: 100%; padding: 6px 8px; border-radius: 7px;
         border: 1px solid #64748b; background: #ffffff; color: #0f172a;
         font-size: 12px; font-weight: 700;
       }
-      .chk { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; color: #0f172a; cursor: pointer; }
+      .chk { display: flex; align-items: flex-start; gap: 6px; font-size: 11.5px; font-weight: 700; color: #0f172a; cursor: pointer; }
+      .chk input { margin-top: 2px; }
       .row-btns { display: flex; flex-wrap: wrap; gap: 6px; }
       .btn {
         flex: 1 1 auto; padding: 7px 10px; border-radius: 7px;
@@ -494,6 +678,8 @@
       .mini-list { max-height: 130px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff; }
       .mini-item { padding: 5px 7px; border-bottom: 1px solid #e2e8f0; font-size: 11px; line-height: 1.35; }
       .mini-item:last-child { border-bottom: 0; }
+      .guide-list { margin: 5px 0 0; padding-left: 16px; }
+      .guide-list li { margin-bottom: 4px; font-size: 11.5px; line-height: 1.4; }
       .hidden-input { display: none; }
     `;
 
@@ -512,6 +698,8 @@
         } else {
           fabChangeBadge = `<span class="badge b-ok">✓ Güncel</span>`;
         }
+      } else if (uiState.lastRosterResult && uiState.lastRosterResult.ok && uiState.lastRosterResult.autoTriggered) {
+        fabChangeBadge = `<span class="badge b-ok">📅 Çekildi</span>`;
       }
       shadow.innerHTML = `
         <style>${styleCss}</style>
@@ -532,15 +720,7 @@
     ).join("");
 
     const loadedSlotKeys = Object.keys(uiState.scorePacketsBySlot || {});
-    const activeSelectedSlots = uiState.selectedPreviewSlots.filter((k) =>
-      loadedSlotKeys.includes(k)
-    );
-    const effectiveSelectedSlots =
-      activeSelectedSlots.length > 0
-        ? activeSelectedSlots
-        : loadedSlotKeys.length > 0
-          ? [loadedSlotKeys[0]]
-          : [];
+    const effectiveSelectedSlots = getEffectiveSelectedSlots();
 
     const activePkt = uiState.scorePacketsBySlot[uiState.slotKey] || uiState.scorePacket;
     const activeCompat = activePkt && activePkt._contractCheck ? activePkt._contractCheck : null;
@@ -632,11 +812,13 @@
              </div>`
           : ""
       }
-      <label class="chk"><input type="checkbox" id="ho-chk-verify" ${uiState.verifyName ? "checked" : ""} /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
-      <label class="chk"><input type="checkbox" id="ho-chk-skip-filled" ${uiState.skipAlreadyFilled ? "checked" : ""} /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
-      <div class="box" style="padding:6px 8px">
-        <label class="chk" style="align-items:flex-start"><input type="checkbox" id="ho-chk-exclude-6000" ${uiState.exclude6000Plus ? "checked" : ""} style="margin-top:2px" /> <span>6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)</span></label>
-        <div style="margin-top:3px;padding-left:20px;font-size:10.5px;color:#475569;line-height:1.35">Okul numarası <strong>6000 ve üzeri</strong> olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu / G aktarılmaz. Giriş yapmak isterseniz işareti kaldırabilirsiniz.</div>
+      <div class="meta-bar" style="justify-content:space-between;align-items:center">
+        <div style="display:flex;flex-wrap:wrap;gap:4px">
+          <span class="badge ${s.autoPreviewScores ? "b-ok" : "b-soft"}">👁 Oto Önizleme: ${s.autoPreviewScores ? "Açık" : "Kapalı"}</span>
+          <span class="badge ${s.exclude6000Plus ? "b-sky" : "b-soft"}">6000+ Muaf: ${s.exclude6000Plus ? "Açık" : "Kapalı"}</span>
+          <span class="badge ${s.skipAlreadyFilled ? "b-soft" : "b-warn"}">Dolu Koru: ${s.skipAlreadyFilled ? "Açık" : "Kapalı"}</span>
+        </div>
+        <button type="button" class="btn" id="ho-goto-settings-btn" style="flex:0 0 auto;padding:3px 7px;font-size:10.5px">⚙️ Ayarlar</button>
       </div>
       <div class="row-btns">
         <button type="button" class="btn btn-sky" id="ho-preview-rows-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>👁 Satır Altında Göster</button>
@@ -651,9 +833,9 @@
       ${
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
           ? `<div class="box ok">
-               <strong>Satır Altı Önizleme Eklendi ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
+               <strong>Satır Altı Önizleme ${s.autoPreviewScores ? "(Otomatik Aktif)" : "Eklendi"} ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
                Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Her satırdaki puan kutusuna (ör. 75 ↑) basarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Aktarım otomatik yapılmaz — her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
              </div>`
           : ""
       }
@@ -680,13 +862,14 @@
 
     // Eklentinin EN ÜSTÜNDE her sekmeden görünen Liste Değişiklik & Çekim Tarihi Bilgilendirme Alanı
     let topRosterAlertHtml = "";
-    if (liveCmp && liveCmp.ok) {
+    if (!uiState.helpOpen && liveCmp && liveCmp.ok) {
       const d = liveCmp.diff;
       const b = liveCmp.baseline || {};
       const lastDateText =
         (savedClassRec && (savedClassRec.extractedDateTimeTr || savedClassRec.extractedDateTr)) ||
         b.referenceDateTimeTr ||
         "";
+      const wasAutoPulled = Boolean(lastR && lastR.ok && lastR.autoTriggered);
 
       if (d.hadPrevious && d.hasChanges) {
         const newNamesPreview = (d.newlyAdded || [])
@@ -700,8 +883,8 @@
         topRosterAlertHtml = `
           <div class="box warn" id="ho-top-roster-alert">
             <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
-              <strong>🔔 Sınıf Listesinde Değişiklik Var!</strong>
-              ${lastDateText ? `<span class="badge b-soft">Son Kayıt: ${escapeHtml(lastDateText)}</span>` : ""}
+              <strong>🔔 ${wasAutoPulled ? "Otomatik Çekimde Değişiklik Tespit Edildi!" : "Sınıf Listesinde Değişiklik Var!"}</strong>
+              ${lastDateText ? `<span class="badge b-soft">📅 ${escapeHtml(lastDateText)}</span>` : ""}
             </div>
             <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
               ${d.newCount > 0 ? `<span class="badge b-ok">+${d.newCount} Yeni Öğrenci</span>` : ""}
@@ -713,7 +896,7 @@
             ${missNamesPreview ? `<div style="margin-top:2px;font-size:11px"><strong>Çıkan:</strong> ${escapeHtml(missNamesPreview)}${d.missingPreservedCount > 3 ? ` (+${d.missingPreservedCount - 3})` : ""}</div>` : ""}
             <div class="row-btns" style="margin-top:6px">
               <button type="button" class="btn btn-sky" id="ho-top-mark-diff-btn" style="padding:4px 8px;font-size:11px">👁 Sayfada İşaretle</button>
-              <button type="button" class="btn btn-primary" id="ho-top-sync-pull-btn" style="padding:4px 8px;font-size:11px">⬇ Güncel Listeyi Çek</button>
+              <button type="button" class="btn btn-primary" id="ho-top-sync-pull-btn" style="padding:4px 8px;font-size:11px">⬇ Yeniden Çek</button>
             </div>
           </div>
         `;
@@ -721,16 +904,26 @@
         topRosterAlertHtml = `
           <div class="box ok" id="ho-top-roster-alert">
             <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
-              <strong>✓ Sınıf Listesi Güncel — Değişiklik Yok</strong>
-              ${lastDateText ? `<span class="badge b-ok">Son Çekim: ${escapeHtml(lastDateText)}</span>` : ""}
+              <strong>✓ ${wasAutoPulled ? "Otomatik Çekildi — Değişiklik Yok" : "Sınıf Listesi Güncel — Değişiklik Yok"}</strong>
+              ${lastDateText ? `<span class="badge b-ok">📅 ${escapeHtml(lastDateText)}</span>` : ""}
             </div>
             <div style="font-size:11px;margin-top:2px">${escapeHtml(liveCmp.extracted.className)} (${d.incomingCount} aktif öğr.) · Kıyaslanan: ${escapeHtml(b.sourceLabel || "Kayıtlı Liste")}</div>
+          </div>
+        `;
+      } else if (wasAutoPulled && savedClassRec) {
+        topRosterAlertHtml = `
+          <div class="box ok" id="ho-top-roster-alert">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
+              <strong>🤖 İlk Liste Otomatik Çekildi</strong>
+              <span class="badge b-ok">📅 ${escapeHtml(savedClassRec.extractedDateTimeTr || savedClassRec.extractedDateTr)}</span>
+            </div>
+            <div style="font-size:11px;margin-top:2px">${escapeHtml(savedClassRec.className)} (${savedClassRec.studentCount} aktif öğr.) tarih damgasıyla hafızaya alındı.</div>
           </div>
         `;
       } else {
         topRosterAlertHtml = `
           <div class="box" id="ho-top-roster-alert">
-            <strong>📅 Bu sınıf henüz tarihli çekilmedi:</strong> ${escapeHtml(liveCmp.extracted.className)} (${info.studentRowCount} öğr.). İlk çekimi alarak sonraki değişiklikleri (yeni / çıkan öğrenci) otomatik takip edebilirsiniz.
+            <strong>📅 Bu sınıf henüz tarihli çekilmedi:</strong> ${escapeHtml(liveCmp.extracted.className)} (${info.studentRowCount} öğr.). <em>👥 Liste Çek</em> sekmesinden çekim alabilir veya <em>⚙️ Ayarlar</em>'dan otomatik çekimi açabilirsiniz.
           </div>
         `;
       }
@@ -744,6 +937,10 @@
       "";
 
     const rosterTabHtml = `
+      <div class="meta-bar" style="justify-content:space-between;align-items:center">
+        <span class="badge ${s.autoPullRoster ? "b-ok" : "b-soft"}">🤖 Otomatik Liste Çekimi: ${s.autoPullRoster ? "Açık" : "Kapalı"}</span>
+        <button type="button" class="btn" id="ho-roster-goto-settings-btn" style="flex:0 0 auto;padding:3px 7px;font-size:10.5px">⚙️ Ayarlar</button>
+      </div>
       <div class="box">
         <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki kayıtlı listeyle karşılaştırılarak <strong>yeni gelen</strong> ve <strong>listeden çıkan</strong> öğrenciler hem burada hem e-Okul sayfasında gösterilir (eksik öğrenciler ASLA silinmez).
       </div>
@@ -757,7 +954,7 @@
       ${
         lastR && lastR.ok
           ? `<div class="box ${lastR.diff.hasChanges ? "warn" : "ok"}">
-               <strong>${escapeHtml(lastR.record.className)} Çekildi ✓</strong> · <span class="badge b-sky">📅 ${escapeHtml(lastR.record.extractedDateTimeTr || lastR.record.extractedDateTr)}</span><br/>
+               <strong>${escapeHtml(lastR.record.className)} ${lastR.autoTriggered ? "Otomatik Çekildi" : "Çekildi"} ✓</strong> · <span class="badge b-sky">📅 ${escapeHtml(lastR.record.extractedDateTimeTr || lastR.record.extractedDateTr)}</span><br/>
                ${
                  lastR.diff.hadPrevious
                    ? lastR.diff.hasChanges
@@ -824,10 +1021,59 @@
       }
     `;
 
-    const contract = Core.getContractManifest();
-    const infoTabHtml = `
+    const settingsTabHtml = `
       <div class="box">
-        <strong>Sürüm &amp; JSON Veri Sözleşmesi:</strong>
+        <strong>⚙️ Otomasyon Tercihleri</strong>
+        <div style="font-size:11px;color:#334155;margin-top:2px">Ayarlar kalıcı olarak saklanır ve tüm e-Okul sekmelerine anında uygulanır.</div>
+      </div>
+      <div class="setting-card">
+        <label class="chk"><input type="checkbox" id="ho-set-auto-pull" ${s.autoPullRoster ? "checked" : ""} /> <span>🤖 Otomatik sınıf listesi çek (Varsayılan: Açık)</span></label>
+        <div class="setting-desc">e-Okul not girişi açıldığında mevcut sınıfın öğrenci listesini tarih-saat damgasıyla otomatik çeker, hafızaya kaydeder ve önceki listeyle karşılaştırır.</div>
+      </div>
+      <div class="setting-card">
+        <label class="chk"><input type="checkbox" id="ho-set-auto-preview" ${s.autoPreviewScores ? "checked" : ""} /> <span>👁 Notları satır altında otomatik göster (Varsayılan: Açık)</span></label>
+        <div class="setting-desc">Yüklü puan paketi varsa e-Okul tablosunda her öğrencinin altında puanını otomatik önizler. <strong>Kutulara yazma/aktarma otomatik yapılmaz</strong> — yalnızca siz tıkladığınızda aktarılır.</div>
+      </div>
+      <div class="box">
+        <strong>🛡️ Aktarım Güvenlik Kuralları</strong>
+      </div>
+      <div class="setting-card">
+        <label class="chk"><input type="checkbox" id="ho-set-verify-name" ${s.verifyName ? "checked" : ""} /> <span>Ad Soyad uyuşmazlığında satırı atla</span></label>
+        <div class="setting-desc">Okul numarası tutsa bile isim uyuşmuyorsa o öğrencinin kutusuna not yazılmaz.</div>
+      </div>
+      <div class="setting-card">
+        <label class="chk"><input type="checkbox" id="ho-set-skip-filled" ${s.skipAlreadyFilled ? "checked" : ""} /> <span>Dolu not kutularının üzerine yazma (Mevcut notu koru)</span></label>
+        <div class="setting-desc">e-Okul kutusunda önceden girilmiş bir not varsa toplu aktarımda değiştirilmez.</div>
+      </div>
+      <div class="setting-card">
+        <label class="chk"><input type="checkbox" id="ho-set-exclude-6000" ${s.exclude6000Plus ? "checked" : ""} /> <span>6000 ve üzeri öğrencilerde not ve performans girişi yapma</span></label>
+        <div class="setting-desc">Okul numarası <strong>6000 ve üzeri</strong> olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu / G aktarılmaz. Giriş yapmak isterseniz işareti kaldırabilirsiniz.</div>
+      </div>
+      <div class="setting-card">
+        <label class="chk"><input type="checkbox" id="ho-set-allow-g" ${s.allowAbsentG ? "checked" : ""} /> <span>Sınava girmeyen öğrencilere "G" yaz</span></label>
+        <div class="setting-desc">Kapatılırsa sınava girmeyen öğrencilerin kutuları boş bırakılır.</div>
+      </div>
+      <div class="row-btns">
+        <button type="button" class="btn" id="ho-reset-settings-btn">↺ Varsayılan Ayarlara Dön</button>
+      </div>
+    `;
+
+    const contract = Core.getContractManifest();
+    const helpOverlayHtml = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:6px">
+        <strong style="font-size:12.5px">❓ Kullanım Rehberi &amp; Sürüm Bilgisi</strong>
+        <button type="button" class="btn" id="ho-close-help-btn" style="flex:0 0 auto;padding:4px 9px;font-size:11px">← Panele Dön</button>
+      </div>
+      <div class="box ok">
+        <strong>📘 Hızlı Kullanım Rehberi:</strong>
+        <ol class="guide-list">
+          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya JSON yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden görünür. Veri girişi açıksa puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek ya da üstten toplu aktarın. Son olarak e-Okul'un kendi <strong>Kaydet</strong> düğmesine manuel basın.</li>
+          <li><strong>👥 Liste Çek:</strong> <em>Otomatik Liste Çekimi</em> açıksa her sınıf açıldığında liste tarih-saat damgasıyla hafızaya alınır ve önceki kayıtla farklar (<strong>+Yeni</strong> / <strong>-Listeden Çıkan</strong>) üstte ve sayfada işaretlenir. Silme asla yapılmaz; <em>Hızlı Oku'ya Direkt Aktar</em> veya <em>Liste JSON İndir</em> ile aktarın.</li>
+          <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci koruması, dolu kutu koruma ve isim doğrulamayı dilediğiniz zaman açıp kapatabilirsiniz.</li>
+        </ol>
+      </div>
+      <div class="box">
+        <strong>📦 Sürüm &amp; JSON Veri Sözleşmesi:</strong>
         <div style="margin-top:4px;line-height:1.55">
           <div>• <strong>Eklenti:</strong> <code>${escapeHtml(contract.extensionName)} v${escapeHtml(contract.extensionVersion)}</code> (${escapeHtml(RUNTIME_LABEL)})</div>
           <div>• <strong>Puan JSON:</strong> <code>${escapeHtml(contract.scorePacket.format)}</code> (<code>v${escapeHtml(contract.scorePacket.minVersion)}–v${escapeHtml(contract.scorePacket.maxKnownVersion)}</code>)</div>
@@ -836,8 +1082,8 @@
           <div>• <strong>Depo:</strong> <code>${escapeHtml(contract.repositoryUrl)}</code></div>
         </div>
       </div>
-      <div class="box ok">
-        <strong>Güvenlik İlkeleri:</strong> %100 yerel çalışır, e-Okul <u>Kaydet</u> düğmesine asla otomatik basmaz, öğrenci silmez ve uyumsuz JSON ana sürümünü sessizce yüklemez.
+      <div class="box">
+        <strong>🔒 Güvenlik İlkeleri:</strong> %100 yerel çalışır (dış sunucuya veri göndermez), e-Okul <u>Kaydet</u> düğmesine asla otomatik basmaz, öğrenci silmez ve uyumsuz JSON ana sürümünü sessizce yüklemez.
       </div>
     `;
 
@@ -849,22 +1095,33 @@
             <div class="head-title">⚡ Hızlı Oku ↔ e-Okul (examAddOn v${escapeHtml(Core.VERSION)})</div>
             <div class="head-sub">${escapeHtml(info.classMeta.shortClassName || info.classMeta.rawLabel || "Not Girişi")} · ${info.studentRowCount} öğr. · ${escapeHtml(RUNTIME_LABEL)}</div>
           </div>
-          <button type="button" class="icon-btn" id="ho-close-btn" title="Simge durumuna küçült">Küçült ▾</button>
-        </div>
-        <div class="tabs" role="tablist">
-          <button type="button" class="tab ${uiState.tab === "scores" ? "active" : ""}" data-tab="scores">1. Not Aktar</button>
-          <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster">2. Liste Çek</button>
-          <button type="button" class="tab ${uiState.tab === "info" ? "active" : ""}" data-tab="info">3. Sürüm</button>
-        </div>
-        <div class="body">
-          ${topRosterAlertHtml}
-          <div class="meta-bar">
-            <span class="badge b-sky">${escapeHtml(info.classMeta.shortClassName || "Şube")}</span>
-            ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 26))}</span>` : ""}
-            <span class="badge b-ok">${escapeHtml(RUNTIME_LABEL)}</span>
+          <div class="head-actions">
+            <button type="button" class="icon-btn help-btn ${uiState.helpOpen ? "active" : ""}" id="ho-help-toggle-btn" title="Kullanım Rehberi, Sürüm & JSON Sözleşmesi" aria-label="Kullanım Rehberi ve Sürüm Bilgisi">?</button>
+            <button type="button" class="icon-btn" id="ho-close-btn" title="Simge durumuna küçült">Küçült ▾</button>
           </div>
-          ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
-          ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : infoTabHtml}
+        </div>
+        ${
+          uiState.helpOpen
+            ? ""
+            : `<div class="tabs" role="tablist">
+                 <button type="button" class="tab ${uiState.tab === "scores" ? "active" : ""}" data-tab="scores"><span>📝</span><span>Not Aktar</span></button>
+                 <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster"><span>👥</span><span>Liste Çek</span></button>
+                 <button type="button" class="tab ${uiState.tab === "settings" ? "active" : ""}" data-tab="settings"><span>⚙️</span><span>Ayarlar</span></button>
+               </div>`
+        }
+        <div class="body">
+          ${
+            uiState.helpOpen
+              ? helpOverlayHtml
+              : `${topRosterAlertHtml}
+                 <div class="meta-bar">
+                   <span class="badge b-sky">${escapeHtml(info.classMeta.shortClassName || "Şube")}</span>
+                   ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 26))}</span>` : ""}
+                   <span class="badge b-ok">${escapeHtml(RUNTIME_LABEL)}</span>
+                 </div>
+                 ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
+                 ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : settingsTabHtml}`
+          }
         </div>
       </section>
     `;
@@ -875,13 +1132,58 @@
     };
 
     bind("ho-close-btn", "click", () => { uiState.open = false; renderDock(); });
+    bind("ho-help-toggle-btn", "click", () => {
+      uiState.helpOpen = !uiState.helpOpen;
+      renderDock();
+    });
+    bind("ho-close-help-btn", "click", () => {
+      uiState.helpOpen = false;
+      renderDock();
+    });
     shadow.querySelectorAll("[data-tab]").forEach((btn) => {
       btn.addEventListener("click", () => {
         uiState.tab = btn.getAttribute("data-tab") || "scores";
+        uiState.helpOpen = false;
         uiState.notice = "";
         renderDock();
       });
     });
+    bind("ho-goto-settings-btn", "click", () => {
+      uiState.tab = "settings";
+      uiState.notice = "";
+      renderDock();
+    });
+    bind("ho-roster-goto-settings-btn", "click", () => {
+      uiState.tab = "settings";
+      uiState.notice = "";
+      renderDock();
+    });
+
+    // Ayarlar sekmesi bağlantıları
+    bind("ho-set-auto-pull", "change", (e) => {
+      void saveSettingsPatch({ autoPullRoster: e.target.checked });
+    });
+    bind("ho-set-auto-preview", "change", (e) => {
+      void saveSettingsPatch({ autoPreviewScores: e.target.checked });
+    });
+    bind("ho-set-verify-name", "change", (e) => {
+      void saveSettingsPatch({ verifyName: e.target.checked });
+    });
+    bind("ho-set-skip-filled", "change", (e) => {
+      void saveSettingsPatch({ skipAlreadyFilled: e.target.checked });
+    });
+    bind("ho-set-exclude-6000", "change", (e) => {
+      void saveSettingsPatch({ exclude6000Plus: e.target.checked });
+    });
+    bind("ho-set-allow-g", "change", (e) => {
+      void saveSettingsPatch({ allowAbsentG: e.target.checked });
+    });
+    bind("ho-reset-settings-btn", "click", () => {
+      uiState.notice = "Varsayılan otomasyon ve güvenlik ayarları geri yüklendi.";
+      uiState.noticeTone = "ok";
+      void saveSettingsPatch(Core.DEFAULT_USER_SETTINGS);
+    });
+
     bind("ho-slot-select", "change", (e) => {
       uiState.slotKey = e.target.value;
       if (uiState.scorePacketsBySlot[uiState.slotKey]) {
@@ -897,40 +1199,11 @@
         if (chk.checked) set.add(k);
         else set.delete(k);
         uiState.selectedPreviewSlots = Array.from(set);
+        if (uiState.settings.autoPreviewScores && document.getElementById("ho-inline-preview-banner")) {
+          runAutoInlineScorePreview();
+        }
         renderDock();
       });
-    });
-    bind("ho-chk-verify", "change", (e) => {
-      uiState.verifyName = e.target.checked;
-    });
-    bind("ho-chk-skip-filled", "change", (e) => {
-      uiState.skipAlreadyFilled = e.target.checked;
-    });
-    bind("ho-chk-exclude-6000", "change", (e) => {
-      uiState.exclude6000Plus = e.target.checked;
-      if (document.getElementById("ho-inline-preview-banner")) {
-        const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
-        const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
-        const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
-        if (targetSlots.length > 0) {
-          uiState.lastPreviewResult = Core.renderInlinePreviewRows(
-            document,
-            uiState.scorePacketsBySlot,
-            {
-              selectedSlots: targetSlots,
-              verifyName: uiState.verifyName,
-              skipAlreadyFilled: uiState.skipAlreadyFilled,
-              allowAbsentG: true,
-              exclude6000Plus: uiState.exclude6000Plus,
-              onExclude6000Change: (nextVal) => {
-                uiState.exclude6000Plus = nextVal;
-                renderDock();
-              },
-            }
-          );
-          renderDock();
-        }
-      }
     });
     bind("ho-open-slot-btn", "click", () => {
       const res = Core.activateSlotAndList(document, uiState.slotKey);
@@ -939,42 +1212,21 @@
       renderDock();
     });
     bind("ho-preview-rows-btn", "click", () => {
-      const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
-      const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
-      const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
-      uiState.lastPreviewResult = Core.renderInlinePreviewRows(
-        document,
-        uiState.scorePacketsBySlot,
-        {
-          selectedSlots: targetSlots,
-          verifyName: uiState.verifyName,
-          skipAlreadyFilled: uiState.skipAlreadyFilled,
-          allowAbsentG: true,
-          exclude6000Plus: uiState.exclude6000Plus,
-          onExclude6000Change: (nextVal) => {
-            uiState.exclude6000Plus = nextVal;
-            renderDock();
-          },
-        }
-      );
-      uiState.notice = uiState.lastPreviewResult.ok ? "" : uiState.lastPreviewResult.error;
-      uiState.noticeTone = uiState.lastPreviewResult.ok ? "ok" : "err";
+      runInlineScorePreview(false);
       renderDock();
     });
     bind("ho-fill-btn", "click", () => {
-      const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
-      const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
-      const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
+      const targetSlots = getEffectiveSelectedSlots();
       if (targetSlots.length === 0) return;
       uiState.lastFillResult = Core.fillMultipleSlotsIntoPage(
         document,
         uiState.scorePacketsBySlot,
         targetSlots,
         {
-          verifyName: uiState.verifyName,
-          skipAlreadyFilled: uiState.skipAlreadyFilled,
-          allowAbsentG: true,
-          exclude6000Plus: uiState.exclude6000Plus,
+          verifyName: uiState.settings.verifyName,
+          skipAlreadyFilled: uiState.settings.skipAlreadyFilled,
+          allowAbsentG: uiState.settings.allowAbsentG,
+          exclude6000Plus: uiState.settings.exclude6000Plus,
         }
       );
       uiState.notice = "";
@@ -1026,6 +1278,9 @@
             hoScorePacket: uiState.scorePacket,
             hoScorePacketsBySlot: uiState.scorePacketsBySlot,
           });
+          if (uiState.settings.autoPreviewScores) {
+            runAutoInlineScorePreview();
+          }
           const verTag = `JSON v${result.packet.schemaVersion}`;
           uiState.notice = result.compatibility.hasWarning
             ? `${Core.resolveSlotDef(targetKey).label} yüklendi (${result.packet.studentCount} öğr. · ${verTag}). ${result.compatibility.warning}`
@@ -1040,21 +1295,27 @@
       reader.readAsText(file, "utf-8");
     });
     bind("ho-top-mark-diff-btn", "click", async () => {
-      const res = await compareCurrentClassRoster(true);
-      if (res && res.ok) {
-        uiState.liveRosterComparison = res.comparison;
+      if (uiState.liveRosterComparison && uiState.liveRosterComparison.ok) {
+        Core.renderRosterDiffHighlightsOnPage(document, uiState.liveRosterComparison);
         uiState.notice = "Yeni ve listeden çıkan öğrenciler e-Okul sayfasında işaretlendi.";
         uiState.noticeTone = "ok";
+      } else {
+        const res = await compareCurrentClassRoster(true);
+        if (res && res.ok) {
+          uiState.liveRosterComparison = res.comparison;
+          uiState.notice = "Yeni ve listeden çıkan öğrenciler e-Okul sayfasında işaretlendi.";
+          uiState.noticeTone = "ok";
+        }
       }
       renderDock();
     });
     bind("ho-top-sync-pull-btn", "click", async () => {
-      const res = await pullAndStoreCurrentClassRoster();
+      const res = await pullAndStoreCurrentClassRoster({ autoTriggered: false });
       uiState.lastRosterResult = res;
       if (res.ok) {
         uiState.pulledMap[res.record.classKey] = res.record;
+        uiState.liveRosterComparison = res.comparison;
         uiState.tab = "roster";
-        refreshLiveRosterComparison(false);
         uiState.notice = `${res.record.className} güncel listesi ${res.record.extractedDateTimeTr} tarihiyle kaydedildi.`;
         uiState.noticeTone = res.diff.hasChanges ? "warn" : "ok";
       } else {
@@ -1092,11 +1353,11 @@
       renderDock();
     });
     bind("ho-pull-roster-btn", "click", async () => {
-      const res = await pullAndStoreCurrentClassRoster();
+      const res = await pullAndStoreCurrentClassRoster({ autoTriggered: false });
       uiState.lastRosterResult = res;
       if (res.ok) {
         uiState.pulledMap[res.record.classKey] = res.record;
-        refreshLiveRosterComparison(false);
+        uiState.liveRosterComparison = res.comparison;
         uiState.notice = res.diff.hadPrevious
           ? res.diff.hasChanges
             ? `${res.record.className} çekildi (${res.record.extractedDateTimeTr}) — +${res.diff.newCount} yeni, -${res.diff.missingPreservedCount} listeden çıkan öğrenci e-Okul sayfasında işaretlendi.`
@@ -1162,10 +1423,28 @@
   if (extApi && extApi.storage && extApi.storage.onChanged) {
     extApi.storage.onChanged.addListener((changes, area) => {
       if (area !== "local") return;
+      if (changes.hoUserSettings && changes.hoUserSettings.newValue) {
+        const prev = uiState.settings;
+        uiState.settings = Core.normalizeUserSettings(changes.hoUserSettings.newValue);
+        if (!prev.autoPreviewScores && uiState.settings.autoPreviewScores) {
+          runAutoInlineScorePreview();
+        } else if (prev.autoPreviewScores && !uiState.settings.autoPreviewScores) {
+          Core.clearInlinePreviewRows(document);
+          uiState.lastPreviewResult = null;
+        }
+        if (!prev.autoPullRoster && uiState.settings.autoPullRoster && !hasRunAutoPullOnThisPage) {
+          void runAutoPullIfEnabled().then(() => renderDock());
+          return;
+        }
+        renderDock();
+      }
       if (changes.hoScorePacketsBySlot && changes.hoScorePacketsBySlot.newValue) {
         uiState.scorePacketsBySlot = {};
         for (const [k, pkt] of Object.entries(changes.hoScorePacketsBySlot.newValue)) {
           syncPacketIntoSlotMap(pkt, k);
+        }
+        if (uiState.settings.autoPreviewScores) {
+          runAutoInlineScorePreview();
         }
         renderDock();
       }
@@ -1175,6 +1454,9 @@
             changes.hoScorePacket.newValue,
             changes.hoScorePacket.newValue.targetSlot
           );
+          if (uiState.settings.autoPreviewScores) {
+            runAutoInlineScorePreview();
+          }
         } else {
           uiState.scorePacket = null;
         }
@@ -1182,7 +1464,9 @@
       }
       if (changes.hoPulledRostersByClass) {
         uiState.pulledMap = changes.hoPulledRostersByClass.newValue || {};
-        refreshLiveRosterComparison(false);
+        if (!selfRosterWriteInFlight) {
+          refreshLiveRosterComparison(false);
+        }
         renderDock();
       }
       if (changes.hoSiteRostersByClass) {
