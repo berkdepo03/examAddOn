@@ -657,6 +657,10 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
             <label class="chk"><input type="checkbox" id="lab-chk-verify" checked /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
             <label class="chk"><input type="checkbox" id="lab-chk-skip-filled" checked /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
+            <div class="box" style="padding:7px 9px;margin-top:6px">
+              <label class="chk" style="margin-top:0;align-items:flex-start"><input type="checkbox" id="lab-chk-exclude-6000" checked style="margin-top:2px" /> <span>6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)</span></label>
+              <div style="margin-top:3px;padding-left:20px;font-size:11px;color:#475569">Okul numarası <strong>6000 ve üzeri</strong> olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu / G aktarılmaz. Giriş yapmak isterseniz işareti kaldırabilirsiniz.</div>
+            </div>
             <label class="chk"><input type="checkbox" id="lab-chk-mismatch-test" /> Test: 3. öğrencide isim uyuşmazlığı simüle et</label>
 
             <div class="btn-row">
@@ -733,7 +737,8 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         { no: "103", name: "ÖRNEK ÖĞRENCİ ÜÇ", s1: "", s2: "" },
         { no: "104", name: "ÖRNEK ÖĞRENCİ DÖRT", s1: "", s2: "" },
         { no: "105", name: "ÖRNEK ÖĞRENCİ BEŞ", s1: "", s2: "" },
-        { no: "106", name: "ÖRNEK ÖĞRENCİ ALTI", s1: "", s2: "" }
+        { no: "106", name: "ÖRNEK ÖĞRENCİ ALTI", s1: "", s2: "" },
+        { no: "6012", name: "ÖRNEK 6000+ ÖĞRENCİ", s1: "", s2: "" }
       ],
       "demo-5o": [
         { no: "201", name: "DENEME ÖĞRENCİ A", s1: "", s2: "" },
@@ -748,19 +753,20 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         format: Core.SCORE_PACKET_CONTRACT.format,
         schemaVersion: Core.SCORE_PACKET_CONTRACT.maxKnownVersion,
         contractMajor: Core.SCORE_PACKET_CONTRACT.supportedMajor,
-        producer: { name: "Hızlı Oku", appVersion: "2.22.3", channel: "sample-test" },
+        producer: { name: "Hızlı Oku", appVersion: "2.22.5", channel: "sample-test" },
         source: "Hızlı Oku (Örnek Test Paketi)",
         examTitle: "1. Dönem 1. Yazılı (Örnek)",
         scopeLabel: "6-E",
         targetSlot: "yazili_1",
-        studentCount: 6,
+        studentCount: 7,
         rows: [
           { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", className: "6-E", score: 90, status: "SCORED" },
           { schoolNumber: "102", fullName: "ÖRNEK ÖĞRENCİ İKİ", className: "6-E", score: 75, status: "SCORED" },
           { schoolNumber: "103", fullName: "ÖRNEK ÖĞRENCİ ÜÇ", className: "6-E", score: 65, status: "SCORED" },
           { schoolNumber: "104", fullName: "ÖRNEK ÖĞRENCİ DÖRT", className: "6-E", score: null, status: "ABSENT_G" },
           { schoolNumber: "105", fullName: "ÖRNEK ÖĞRENCİ BEŞ", className: "6-E", score: 100, status: "SCORED" },
-          { schoolNumber: "106", fullName: "ÖRNEK ÖĞRENCİ ALTI", className: "6-E", score: 55, status: "SCORED" }
+          { schoolNumber: "106", fullName: "ÖRNEK ÖĞRENCİ ALTI", className: "6-E", score: 55, status: "SCORED" },
+          { schoolNumber: "6012", fullName: "ÖRNEK 6000+ ÖĞRENCİ", className: "6-E", score: 80, status: "SCORED" }
         ]
       }).packet;
     }
@@ -1024,12 +1030,14 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         verifyName: $("lab-chk-verify").checked,
         skipAlreadyFilled: $("lab-chk-skip-filled").checked,
         allowAbsentG: true,
+        exclude6000Plus: $("lab-chk-exclude-6000").checked,
+        onExclude6000Change: (v) => { $("lab-chk-exclude-6000").checked = v; },
       });
       const out = $("lab-fill-output");
       out.classList.remove("hidden");
       if (!res.ok) { out.className = "box err"; out.textContent = res.error; return; }
       out.className = "box ok";
-      out.innerHTML = \`<strong>Satır Altı Önizleme Eklendi ✓ (\${escapeHtml(res.selectedSlotLabels.join(", "))}):</strong> \${res.insertedRows} satır eklendi · Eşleşen: <strong>\${res.matchedStudents}</strong> · G: <strong>\${res.absentStudents}</strong> · Uyuşmazlık: <strong>\${res.mismatchStudents}</strong>\`;
+      out.innerHTML = \`<strong>Satır Altı Önizleme Eklendi ✓ (\${escapeHtml(res.selectedSlotLabels.join(", "))}):</strong> \${res.insertedRows} satır eklendi · Eşleşen: <strong>\${res.matchedStudents}</strong> · G: <strong>\${res.absentStudents}</strong>\${res.skipped6000PlusStudents > 0 ? \` · 6000+ Muaf: <strong>\${res.skipped6000PlusStudents}</strong>\` : ""} · Uyuşmazlık: <strong>\${res.mismatchStudents}</strong>\`;
     });
 
     $("btn-lab-fill").addEventListener("click", () => {
@@ -1039,13 +1047,14 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         verifyName: $("lab-chk-verify").checked,
         skipAlreadyFilled: $("lab-chk-skip-filled").checked,
         allowAbsentG: true,
+        exclude6000Plus: $("lab-chk-exclude-6000").checked,
       });
       const out = $("lab-fill-output");
       out.classList.remove("hidden");
       $("btn-lab-activate-slot").classList.toggle("hidden", !res.needsCheckboxActivation);
       if (!res.ok) { out.className = "box warn"; out.textContent = res.error; return; }
       out.className = "box " + (res.totalMismatch > 0 ? "err" : "ok");
-      out.innerHTML = \`<strong>Sonuç (\${chosen.map((k) => Core.resolveSlotDef(k).label).join(", ")}):</strong> Doldurulan: <strong>\${res.totalFilled}</strong> · G: <strong>\${res.totalAbsent}</strong> · Dolu Korunan: <strong>\${res.totalSkippedFilled}</strong> · İsim Uyuşmazlığı: <strong>\${res.totalMismatch}</strong>\`;
+      out.innerHTML = \`<strong>Sonuç (\${chosen.map((k) => Core.resolveSlotDef(k).label).join(", ")}):</strong> Doldurulan: <strong>\${res.totalFilled}</strong> · G: <strong>\${res.totalAbsent}</strong> · Dolu Korunan: <strong>\${res.totalSkippedFilled}</strong>\${res.totalSkipped6000Plus > 0 ? \` · 6000+ Muaf: <strong>\${res.totalSkipped6000Plus}</strong>\` : ""} · İsim Uyuşmazlığı: <strong>\${res.totalMismatch}</strong>\`;
     });
 
     $("btn-lab-activate-slot").addEventListener("click", () => {

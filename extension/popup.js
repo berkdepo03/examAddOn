@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Popup Denetleyicisi (popup.js) — examAddOn v1.4.0
+ * Hızlı Oku ↔ e-Okul Popup Denetleyicisi (popup.js) — examAddOn v1.4.2
  * - Chrome, Edge ve Firefox (browser.* / chrome.*) uyumlu Promise sarmalayıcı kullanır.
  * - Gelen tüm Puan JSON dosyalarını ve canlı köprü paketlerini `Core.parseScorePacketByVersion` ile doğrular.
  */
@@ -541,6 +541,7 @@
         verifyName: $("chk-verify-name").checked,
         skipAlreadyFilled: $("chk-skip-filled").checked,
         allowAbsentG: true,
+        exclude6000Plus: $("chk-exclude-6000") ? $("chk-exclude-6000").checked : true,
       },
     });
     const outBox = $("fill-result-box");
@@ -551,10 +552,10 @@
       return;
     }
     outBox.className = "box ok";
-    outBox.innerHTML = `<strong>Satır Altı Önizleme Gösterildi ✓ (${escapeHtml((res.selectedSlotLabels || []).join(", "))}):</strong> Eşleşen: <strong>${res.matchedStudents}</strong> · G: <strong>${res.absentStudents}</strong> · Uyuşmazlık: <strong>${res.mismatchStudents}</strong><br/>${
+    outBox.innerHTML = `<strong>Satır Altı Önizleme Gösterildi ✓ (${escapeHtml((res.selectedSlotLabels || []).join(", "))}):</strong> Eşleşen: <strong>${res.matchedStudents}</strong> · G: <strong>${res.absentStudents}</strong>${res.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${res.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${res.mismatchStudents}</strong><br/>${
       res.isReadOnlyMode
         ? "<em>e-Okul veri girişi pasif olduğu için yalnızca önizleme satırları eklendi.</em>"
-        : "<em>Her satırdaki ↑ Aktar ile tek tek veya buradan toplu aktarabilirsiniz.</em>"
+        : "<em>Her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya buradan toplu aktarabilirsiniz.</em>"
     }`;
   });
 
@@ -572,6 +573,7 @@
         verifyName: $("chk-verify-name").checked,
         skipAlreadyFilled: $("chk-skip-filled").checked,
         allowAbsentG: true,
+        exclude6000Plus: $("chk-exclude-6000") ? $("chk-exclude-6000").checked : true,
       },
     });
     const outBox = $("fill-result-box");
@@ -583,7 +585,7 @@
       return;
     }
     outBox.className = `box ${res.totalMismatch > 0 ? "err" : "ok"}`;
-    outBox.innerHTML = `<strong>Aktarım Tamamlandı:</strong> Doldurulan: <strong>${res.totalFilled}</strong> · G: <strong>${res.totalAbsent}</strong> · Dolu Korunan: <strong>${res.totalSkippedFilled}</strong> · Uyuşmazlık: <strong>${res.totalMismatch}</strong><br/><strong>Kontrol edip e-Okul'daki Kaydet düğmesine manuel basın.</strong>`;
+    outBox.innerHTML = `<strong>Aktarım Tamamlandı:</strong> Doldurulan: <strong>${res.totalFilled}</strong> · G: <strong>${res.totalAbsent}</strong> · Dolu Korunan: <strong>${res.totalSkippedFilled}</strong>${res.totalSkipped6000Plus > 0 ? ` · 6000+ Muaf: <strong>${res.totalSkipped6000Plus}</strong>` : ""} · Uyuşmazlık: <strong>${res.totalMismatch}</strong><br/><strong>Kontrol edip e-Okul'daki Kaydet düğmesine manuel basın.</strong>`;
   });
 
   $("btn-clear-marks").addEventListener("click", async () => {

@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.4.0
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.4.2
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
  * - Gelen her Puan JSON paketini `Core.parseScorePacketByVersion` ile versiyon ve uyumluluk kontrolünden geçirir.
  * - Chrome, Edge ve Firefox Manifest V3 + Violentmonkey / Tampermonkey (.user.js) ile tam uyumludur.
@@ -301,6 +301,7 @@
     selectedPreviewSlots: ["yazili_1"],
     verifyName: true,
     skipAlreadyFilled: true,
+    exclude6000Plus: true,
     scorePacket: null,
     scorePacketsBySlot: {},
     pulledMap: {},
@@ -633,6 +634,10 @@
       }
       <label class="chk"><input type="checkbox" id="ho-chk-verify" ${uiState.verifyName ? "checked" : ""} /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
       <label class="chk"><input type="checkbox" id="ho-chk-skip-filled" ${uiState.skipAlreadyFilled ? "checked" : ""} /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
+      <div class="box" style="padding:6px 8px">
+        <label class="chk" style="align-items:flex-start"><input type="checkbox" id="ho-chk-exclude-6000" ${uiState.exclude6000Plus ? "checked" : ""} style="margin-top:2px" /> <span>6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)</span></label>
+        <div style="margin-top:3px;padding-left:20px;font-size:10.5px;color:#475569;line-height:1.35">Okul numarası <strong>6000 ve üzeri</strong> olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu / G aktarılmaz. Giriş yapmak isterseniz işareti kaldırabilirsiniz.</div>
+      </div>
       <div class="row-btns">
         <button type="button" class="btn btn-sky" id="ho-preview-rows-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>👁 Satır Altında Göster</button>
         <button type="button" class="btn btn-primary" id="ho-fill-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>${effectiveSelectedSlots.length > 1 ? `⬆ Tümünü Aktar (${effectiveSelectedSlots.length})` : "⬆ Kutulara Aktar"}</button>
@@ -647,8 +652,8 @@
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
           ? `<div class="box ok">
                <strong>Satır Altı Önizleme Eklendi ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
-               Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong> · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Her satırdaki ↑ Aktar ile tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
+               Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Her satırdaki puan kutusuna (ör. 75 ↑) basarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
              </div>`
           : ""
       }
@@ -659,7 +664,7 @@
                  <strong>Aktarım Özeti:</strong><br/>
                  Doldurulan: <strong>${uiState.lastFillResult.totalFilled ?? uiState.lastFillResult.filledCount ?? 0}</strong> ·
                  G: <strong>${uiState.lastFillResult.totalAbsent ?? uiState.lastFillResult.absentCount ?? 0}</strong> ·
-                 Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong> ·
+                 Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong>${(uiState.lastFillResult.totalSkipped6000Plus || uiState.lastFillResult.skipped6000PlusCount || 0) > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastFillResult.totalSkipped6000Plus ?? uiState.lastFillResult.skipped6000PlusCount}</strong>` : ""} ·
                  Uyuşmazlık: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
                  <div style="margin-top:4px;font-weight:800">Son kontrol sonrası e-Okul'daki <u>Kaydet</u> düğmesine manuel basın.</div>
                </div>`
@@ -901,6 +906,32 @@
     bind("ho-chk-skip-filled", "change", (e) => {
       uiState.skipAlreadyFilled = e.target.checked;
     });
+    bind("ho-chk-exclude-6000", "change", (e) => {
+      uiState.exclude6000Plus = e.target.checked;
+      if (document.getElementById("ho-inline-preview-banner")) {
+        const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
+        const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
+        const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
+        if (targetSlots.length > 0) {
+          uiState.lastPreviewResult = Core.renderInlinePreviewRows(
+            document,
+            uiState.scorePacketsBySlot,
+            {
+              selectedSlots: targetSlots,
+              verifyName: uiState.verifyName,
+              skipAlreadyFilled: uiState.skipAlreadyFilled,
+              allowAbsentG: true,
+              exclude6000Plus: uiState.exclude6000Plus,
+              onExclude6000Change: (nextVal) => {
+                uiState.exclude6000Plus = nextVal;
+                renderDock();
+              },
+            }
+          );
+          renderDock();
+        }
+      }
+    });
     bind("ho-open-slot-btn", "click", () => {
       const res = Core.activateSlotAndList(document, uiState.slotKey);
       uiState.notice = res.ok ? res.message : res.error;
@@ -919,6 +950,11 @@
           verifyName: uiState.verifyName,
           skipAlreadyFilled: uiState.skipAlreadyFilled,
           allowAbsentG: true,
+          exclude6000Plus: uiState.exclude6000Plus,
+          onExclude6000Change: (nextVal) => {
+            uiState.exclude6000Plus = nextVal;
+            renderDock();
+          },
         }
       );
       uiState.notice = uiState.lastPreviewResult.ok ? "" : uiState.lastPreviewResult.error;
@@ -938,6 +974,7 @@
           verifyName: uiState.verifyName,
           skipAlreadyFilled: uiState.skipAlreadyFilled,
           allowAbsentG: true,
+          exclude6000Plus: uiState.exclude6000Plus,
         }
       );
       uiState.notice = "";

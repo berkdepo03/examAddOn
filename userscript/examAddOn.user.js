@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
 // @namespace    https://github.com/berkdepo03/examAddOn
-// @version      1.4.1
+// @version      1.4.2
 // @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v1.0.0–v1.1.0) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
 // @author       berkdepo03
 // @homepageURL  https://github.com/berkdepo03/examAddOn
@@ -24,7 +24,7 @@
 /*
  * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
  * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
- * Sürüm: examAddOn v1.4.1 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
+ * Sürüm: examAddOn v1.4.2 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
  */
 (function bootstrapExamAddOnUserscript() {
   "use strict";
@@ -181,13 +181,14 @@
 
   // 1. Çekirdek Motor (shared-eokul-core.js)
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.4.1
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.4.2
  * Depo: https://github.com/berkdepo03/examAddOn
  *
- * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0) ile
+ * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
  *   ana site (Hızlı Oku) ve tarayıcı eklentisi (examAddOn) arasındaki uyumluluğu denetler.
  * - Gerçek e-Okul IOK10007.aspx (İlköğretim) ve OOK (Ortaöğretim) not girişi DOM yapısı ile uyumludur.
  * - #dgListem içindeki iç içe <table> hücrelerini (1.Sınav / 2.Sınav) güvenli şekilde ayrıştırır.
+ * - 6000 ve üzeri okul numaralı öğrencilerde varsayılan olarak not ve performans girişi yapmaz (isteğe bağlı açılabilir).
  * - Öğrenci listesi güncellemede ASLA silme yapmaz; yeni listede eksik olan öğrencileri koruyup açıklama notu ekler.
  * - Not girişinde ASLA otomatik "Kaydet" butonuna basmaz; öğretmen son kontrolü yapıp kendisi kaydeder.
  */
@@ -195,7 +196,8 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.4.1";
+  const EXTENSION_VERSION = "1.4.2";
+  const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
   const BRIDGE_PROTOCOL_VERSION = "1.1.0";
@@ -330,6 +332,13 @@
     if (!s) return "";
     if (/^\d+$/.test(s)) return s.replace(/^0+/, "") || "0";
     return s.toUpperCase();
+  }
+
+  function isStudentNumber6000Plus(rawNo) {
+    const norm = normalizeNo(rawNo);
+    if (!norm || !/^\d+$/.test(norm)) return false;
+    const n = Number(norm);
+    return Number.isFinite(n) && n >= STUDENT_NUMBER_6000_THRESHOLD;
   }
 
   /**
@@ -1583,8 +1592,10 @@
       inputEl.ownerDocument.defaultView &&
       inputEl.ownerDocument.defaultView.HTMLInputElement
         ? inputEl.ownerDocument.defaultView.HTMLInputElement.prototype
-        : window.HTMLInputElement.prototype;
-    const desc = Object.getOwnPropertyDescriptor(proto, "value");
+        : typeof window !== "undefined" && window.HTMLInputElement
+          ? window.HTMLInputElement.prototype
+          : null;
+    const desc = proto ? Object.getOwnPropertyDescriptor(proto, "value") : null;
     if (desc && typeof desc.set === "function") {
       try {
         desc.set.call(inputEl, strVal);
@@ -1606,6 +1617,49 @@
     } catch {}
   }
 
+  function markScoreInputEl(inputEl, tone) {
+    if (!inputEl || !inputEl.style) return;
+    if (inputEl.dataset && inputEl.dataset.hoPrevInputBorder === undefined) {
+      inputEl.dataset.hoPrevInputBorder = inputEl.style.border || "";
+      inputEl.dataset.hoPrevInputBg = inputEl.style.backgroundColor || "";
+    }
+    inputEl.setAttribute("data-ho-input-mark", tone || "ok");
+    if (tone === "filled") {
+      inputEl.style.border = "2px solid #047857";
+      inputEl.style.backgroundColor = "#ecfdf5";
+    } else if (tone === "absent") {
+      inputEl.style.border = "2px solid #b45309";
+      inputEl.style.backgroundColor = "#fffbeb";
+    } else if (tone === "mismatch") {
+      inputEl.style.border = "2px solid #be123c";
+      inputEl.style.backgroundColor = "#fff1f2";
+    } else if (tone === "kept") {
+      inputEl.style.border = "2px solid #526071";
+      inputEl.style.backgroundColor = "#f1f5f9";
+    }
+  }
+
+  function syncInlineSubrowPillState(doc, rowNo, slotKey, displayVal, tone) {
+    if (!doc || !rowNo || !slotKey) return;
+    const subRows = Array.from(doc.querySelectorAll('tr[data-ho-preview-subrow="1"]'));
+    const targetSub = subRows.find((tr) => tr.getAttribute("data-ho-for-no") === String(rowNo));
+    if (!targetSub) return;
+    const btns = Array.from(targetSub.querySelectorAll("button[data-ho-transfer-one]"));
+    const btn = btns.find((b) => b.getAttribute("data-ho-transfer-one") === String(slotKey));
+    if (!btn) return;
+    if (tone === "filled" || tone === "absent") {
+      btn.textContent = `${displayVal} ✓`;
+      btn.setAttribute("data-ho-transferred", "1");
+      btn.style.background = tone === "absent" ? "#9a3412" : "#0369a1";
+      btn.style.borderColor = tone === "absent" ? "#7c2d12" : "#075985";
+      btn.title = `${displayVal} değeri e-Okul kutusuna aktarıldı (tekrar tıklayarak yeniden yazabilirsiniz).`;
+    } else if (tone === "closed") {
+      btn.textContent = `${displayVal} ⚠`;
+      btn.style.background = "#b45309";
+      btn.style.borderColor = "#92400e";
+    }
+  }
+
   function clearPageHighlights(doc) {
     if (!doc) return;
     doc.querySelectorAll("[data-ho-row-mark]").forEach((tr) => {
@@ -1614,7 +1668,22 @@
         tr.style.backgroundColor = tr.dataset.hoPrevBg;
         delete tr.dataset.hoPrevBg;
       }
+      if (tr.dataset.hoPrevBorderLeft !== undefined) {
+        tr.style.borderLeft = tr.dataset.hoPrevBorderLeft;
+        delete tr.dataset.hoPrevBorderLeft;
+      }
       tr.style.outline = "";
+    });
+    doc.querySelectorAll("[data-ho-input-mark]").forEach((inp) => {
+      inp.removeAttribute("data-ho-input-mark");
+      if (inp.dataset && inp.dataset.hoPrevInputBorder !== undefined) {
+        inp.style.border = inp.dataset.hoPrevInputBorder;
+        delete inp.dataset.hoPrevInputBorder;
+      }
+      if (inp.dataset && inp.dataset.hoPrevInputBg !== undefined) {
+        inp.style.backgroundColor = inp.dataset.hoPrevInputBg;
+        delete inp.dataset.hoPrevInputBg;
+      }
     });
     doc.querySelectorAll(".ho-inline-status-pill").forEach((el) => el.remove());
     const saveEl = doc.getElementById("IOMToolbarActive1_kaydet_b");
@@ -1698,6 +1767,7 @@
         verifyName: true,
         skipAlreadyFilled: true,
         allowAbsentG: true,
+        exclude6000Plus: true,
         filterByActiveClass: true,
       },
       options || {}
@@ -1772,6 +1842,7 @@
     let absentCount = 0;
     let mismatchCount = 0;
     let skippedFilledCount = 0;
+    let skipped6000PlusCount = 0;
     let notFoundInPacketCount = 0;
     let skippedEmptyScoreCount = 0;
     const details = [];
@@ -1784,6 +1855,19 @@
       const rowNo = normalizeNo(readCleanCellText(cells[noColIdx]));
       const rowName = readCleanCellText(cells[nameColIdx]);
       if (!rowNo || !rowName) continue;
+
+      if (opts.exclude6000Plus && isStudentNumber6000Plus(rowNo)) {
+        skipped6000PlusCount++;
+        attachInlineRowBadge(cells[nameColIdx], "6000+ Muaf", "#526071", "#ffffff");
+        details.push({
+          schoolNumber: rowNo,
+          pageName: rowName,
+          outcome: "SKIPPED_6000_PLUS",
+          message:
+            "6000 ve üzeri okul numarası — varsayılan koruma açık olduğu için not/performans girişi yapılmadı.",
+        });
+        continue;
+      }
 
       const inputEl = findCellScoreInput(cells[slotState.colIdx]);
       if (!inputEl) continue;
@@ -1801,15 +1885,15 @@
       }
 
       matchedPacketNos.add(rowNo);
-      if (tr.dataset.hoPrevBg === undefined) {
-        tr.dataset.hoPrevBg = tr.style.backgroundColor || "";
+      if (tr.dataset.hoPrevBorderLeft === undefined) {
+        tr.dataset.hoPrevBorderLeft = tr.style.borderLeft || "";
       }
       tr.setAttribute("data-ho-row-mark", "1");
 
       if (opts.verifyName && pktRow.fullName && !areNamesCompatible(rowName, pktRow.fullName)) {
         mismatchCount++;
-        tr.style.backgroundColor = "#ffe4e6";
-        tr.style.outline = "2px solid #be123c";
+        tr.style.borderLeft = "4px solid #be123c";
+        markScoreInputEl(inputEl, "mismatch");
         attachInlineRowBadge(cells[nameColIdx], "İsim Uyuşmadı!", "#be123c", "#ffffff");
         details.push({
           schoolNumber: rowNo,
@@ -1824,8 +1908,8 @@
       const currentVal = String(inputEl.value || "").trim();
       if (opts.skipAlreadyFilled && currentVal !== "") {
         skippedFilledCount++;
-        tr.style.backgroundColor = "#f1f5f9";
-        attachInlineRowBadge(cells[nameColIdx], "Mevcut Not Korundu", "#334155", "#ffffff");
+        markScoreInputEl(inputEl, "kept");
+        attachInlineRowBadge(cells[nameColIdx], "Mevcut Not Korundu", "#526071", "#ffffff");
         details.push({
           schoolNumber: rowNo,
           pageName: rowName,
@@ -1853,8 +1937,9 @@
         }
         setInputValueReliably(inputEl, "G");
         absentCount++;
-        tr.style.backgroundColor = "#fef3c7";
-        attachInlineRowBadge(cells[nameColIdx], "G Yazıldı", "#b45309", "#ffffff");
+        markScoreInputEl(inputEl, "absent");
+        attachInlineRowBadge(cells[nameColIdx], "G ✓", "#b45309", "#ffffff");
+        syncInlineSubrowPillState(doc, rowNo, slotDef.key, "G", "absent");
         details.push({
           schoolNumber: rowNo,
           pageName: rowName,
@@ -1887,8 +1972,9 @@
       const intScore = Math.round(numScore);
       setInputValueReliably(inputEl, String(intScore));
       filledCount++;
-      tr.style.backgroundColor = "#dcfce7";
+      markScoreInputEl(inputEl, "filled");
       attachInlineRowBadge(cells[nameColIdx], `${intScore} ✓`, "#047857", "#ffffff");
+      syncInlineSubrowPillState(doc, rowNo, slotDef.key, String(intScore), "filled");
       details.push({
         schoolNumber: rowNo,
         pageName: rowName,
@@ -1901,6 +1987,7 @@
     const unmatchedInPage = [];
     for (const [k, r] of packetByNo.entries()) {
       if (!matchedPacketNos.has(k)) {
+        if (opts.exclude6000Plus && isStudentNumber6000Plus(k)) continue;
         unmatchedInPage.push({
           schoolNumber: k,
           fullName: r.fullName || "",
@@ -1929,6 +2016,7 @@
       absentCount,
       mismatchCount,
       skippedFilledCount,
+      skipped6000PlusCount,
       notFoundInPacketCount,
       skippedEmptyScoreCount,
       unmatchedInPage,
@@ -2053,7 +2141,12 @@
 
   function transferSingleCellScore(doc, studentTr, slotKey, pktRow, options) {
     const opts = Object.assign(
-      { verifyName: true, skipAlreadyFilled: false, allowAbsentG: true },
+      {
+        verifyName: true,
+        skipAlreadyFilled: false,
+        allowAbsentG: true,
+        exclude6000Plus: true,
+      },
       options || {}
     );
     const info = detectEokulPage(doc);
@@ -2065,6 +2158,16 @@
     const cells = getDirectRowCells(studentTr);
     const rowNo = normalizeNo(readCleanCellText(cells[info.headerInfo.noColIdx]));
     const rowName = readCleanCellText(cells[info.headerInfo.nameColIdx]);
+
+    if (opts.exclude6000Plus && isStudentNumber6000Plus(rowNo)) {
+      return {
+        ok: false,
+        outcome: "SKIPPED_6000_PLUS",
+        schoolNumber: rowNo,
+        error:
+          "6000 ve üzeri okul numaralı öğrencilerde not/performans girişi varsayılan olarak kapalıdır.",
+      };
+    }
 
     if (opts.verifyName && pktRow.fullName && !areNamesCompatible(rowName, pktRow.fullName)) {
       return {
@@ -2082,7 +2185,7 @@
         checkboxId: slotDef.checkboxId,
         slotKey: slotDef.key,
         slotLabel: slotDef.label,
-        error: `"${slotDef.label}" veri girişi şu an pasif (salt-okunur). Giriş açıldığında tek tıkla aktarabilirsiniz.`,
+        error: `"${slotDef.label}" veri girişi şu an pasif (salt-okunur). Giriş açıldığında puanın kendisine tıklayarak aktarabilirsiniz.`,
       };
     }
 
@@ -2105,11 +2208,8 @@
         return { ok: false, outcome: "SKIPPED_ABSENT", error: "G yazma kapalı." };
       }
       setInputValueReliably(inputEl, "G");
-      if (studentTr.dataset.hoPrevBg === undefined) {
-        studentTr.dataset.hoPrevBg = studentTr.style.backgroundColor || "";
-      }
-      studentTr.setAttribute("data-ho-row-mark", "1");
-      studentTr.style.backgroundColor = "#fef3c7";
+      markScoreInputEl(inputEl, "absent");
+      attachInlineRowBadge(cells[info.headerInfo.nameColIdx], "G ✓", "#b45309", "#ffffff");
       const saveEl = doc.getElementById("IOMToolbarActive1_kaydet_b");
       if (saveEl) {
         saveEl.style.outline = "3px solid #047857";
@@ -2132,11 +2232,8 @@
 
     const intScore = Math.round(numScore);
     setInputValueReliably(inputEl, String(intScore));
-    if (studentTr.dataset.hoPrevBg === undefined) {
-      studentTr.dataset.hoPrevBg = studentTr.style.backgroundColor || "";
-    }
-    studentTr.setAttribute("data-ho-row-mark", "1");
-    studentTr.style.backgroundColor = "#dcfce7";
+    markScoreInputEl(inputEl, "filled");
+    attachInlineRowBadge(cells[info.headerInfo.nameColIdx], `${intScore} ✓`, "#047857", "#ffffff");
     const saveEl = doc.getElementById("IOMToolbarActive1_kaydet_b");
     if (saveEl) {
       saveEl.style.outline = "3px solid #047857";
@@ -2153,9 +2250,11 @@
         verifyName: true,
         skipAlreadyFilled: true,
         allowAbsentG: true,
+        exclude6000Plus: true,
         filterByActiveClass: true,
         showTopBanner: true,
         onTransferEvent: null,
+        onExclude6000Change: null,
       },
       options || {}
     );
@@ -2314,6 +2413,7 @@
     let matchedStudents = 0;
     let absentStudents = 0;
     let mismatchStudents = 0;
+    let skipped6000PlusStudents = 0;
     let unmatchedStudents = 0;
     let editableSlotCount = 0;
     let lockedNoticeSlotCount = 0;
@@ -2338,11 +2438,14 @@
       const rowName = readCleanCellText(cells[nameColIdx]);
       if (!rowNo || !rowName) continue;
 
+      const isExcluded6000Row = Boolean(opts.exclude6000Plus && isStudentNumber6000Plus(rowNo));
+
       const subTr = doc.createElement("tr");
       subTr.setAttribute("data-ho-preview-subrow", "1");
       subTr.setAttribute("data-ho-for-no", rowNo);
-      subTr.style.cssText =
-        "background-color:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #7dd3fc;";
+      subTr.style.cssText = isExcluded6000Row
+        ? "background-color:#f8fafc;color:#1e293b;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #cbd5e1;"
+        : "background-color:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #7dd3fc;";
 
       let rowHasAnyMatch = false;
       let rowHasMismatch = false;
@@ -2350,35 +2453,40 @@
       const sourceHints = [];
       const rowSlotMatches = [];
 
-      for (const slotKey of validSlots) {
-        const pktRow = indexBySlot[slotKey].byNo.get(rowNo) || null;
-        if (!pktRow) continue;
-        const nameOk =
-          !opts.verifyName || !pktRow.fullName || areNamesCompatible(rowName, pktRow.fullName);
-        if (!nameOk) {
-          rowHasMismatch = true;
-          rowSlotMatches.push({ slotKey, pktRow, mismatch: true });
-        } else {
-          rowHasAnyMatch = true;
-          const isAbs =
-            pktRow.status === "ABSENT_G" || String(pktRow.score || "").toUpperCase() === "G";
-          if (isAbs) rowHasAbsent = true;
-          if (pktRow.sourceNote) {
-            const slotDef = resolveSlotDef(slotKey);
-            sourceHints.push(
-              validSlots.length > 1
-                ? `${slotDef.label}: ${pktRow.sourceNote}`
-                : pktRow.sourceNote
-            );
-          } else if (typeof pktRow.rawScore === "number" && pktRow.bonusDelta > 0) {
-            sourceHints.push(`Ham ${pktRow.rawScore} (+${pktRow.bonusDelta} Ek)`);
+      if (!isExcluded6000Row) {
+        for (const slotKey of validSlots) {
+          const pktRow = indexBySlot[slotKey].byNo.get(rowNo) || null;
+          if (!pktRow) continue;
+          const nameOk =
+            !opts.verifyName || !pktRow.fullName || areNamesCompatible(rowName, pktRow.fullName);
+          if (!nameOk) {
+            rowHasMismatch = true;
+            rowSlotMatches.push({ slotKey, pktRow, mismatch: true });
+          } else {
+            rowHasAnyMatch = true;
+            const isAbs =
+              pktRow.status === "ABSENT_G" || String(pktRow.score || "").toUpperCase() === "G";
+            if (isAbs) rowHasAbsent = true;
+            if (pktRow.sourceNote) {
+              const slotDef = resolveSlotDef(slotKey);
+              sourceHints.push(
+                validSlots.length > 1
+                  ? `${slotDef.label}: ${pktRow.sourceNote}`
+                  : pktRow.sourceNote
+              );
+            } else if (typeof pktRow.rawScore === "number" && pktRow.bonusDelta > 0) {
+              sourceHints.push(`Ham ${pktRow.rawScore} (+${pktRow.bonusDelta} Ek)`);
+            }
+            rowSlotMatches.push({ slotKey, pktRow, mismatch: false, isAbsentG: isAbs });
           }
-          rowSlotMatches.push({ slotKey, pktRow, mismatch: false, isAbsentG: isAbs });
         }
       }
 
-      if (rowHasMismatch) mismatchStudents++;
-      else if (rowHasAnyMatch) {
+      if (isExcluded6000Row) {
+        skipped6000PlusStudents++;
+      } else if (rowHasMismatch) {
+        mismatchStudents++;
+      } else if (rowHasAnyMatch) {
         matchedStudents++;
         if (rowHasAbsent) absentStudents++;
       } else {
@@ -2389,20 +2497,32 @@
 
       for (let c = 0; c < totalCols; c++) {
         const td = doc.createElement("td");
-        td.style.cssText =
-          "padding:4px 5px;vertical-align:middle;border:1px solid #bae6fd;background-color:#f0f9ff;color:#0f172a;";
+        td.style.cssText = isExcluded6000Row
+          ? "padding:3px 5px;vertical-align:middle;border:1px solid #cbd5e1;background-color:#f8fafc;color:#1e293b;"
+          : "padding:3px 5px;vertical-align:middle;border:1px solid #bae6fd;background-color:#f0f9ff;color:#0f172a;";
 
         if (c === noColIdx) {
           td.style.textAlign = "left";
           td.style.whiteSpace = "nowrap";
           const tag = doc.createElement("span");
-          tag.textContent = "⚡ Hızlı Oku";
-          tag.style.cssText =
-            "display:inline-block;padding:1px 5px;border-radius:4px;background:#0369a1;color:#ffffff;font-size:10px;font-weight:800;";
+          tag.textContent = isExcluded6000Row ? "🔒 6000+" : "⚡ Hızlı Oku";
+          tag.style.cssText = isExcluded6000Row
+            ? "display:inline-block;padding:1px 5px;border-radius:4px;background:#526071;color:#ffffff;font-size:10px;font-weight:800;"
+            : "display:inline-block;padding:1px 5px;border-radius:4px;background:#0369a1;color:#ffffff;font-size:10px;font-weight:800;";
           td.appendChild(tag);
         } else if (c === nameColIdx) {
           td.style.textAlign = "left";
-          if (rowHasMismatch) {
+          if (isExcluded6000Row) {
+            const sp6 = doc.createElement("span");
+            sp6.textContent = "6000+ Muaf";
+            sp6.style.cssText =
+              "display:inline-block;padding:1px 5px;border-radius:4px;background:#526071;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
+            td.appendChild(sp6);
+            const note6 = doc.createElement("span");
+            note6.textContent = "Not / performans girişi kapalı (varsayılan)";
+            note6.style.cssText = "font-size:10.5px;font-weight:700;color:#475569;";
+            td.appendChild(note6);
+          } else if (rowHasMismatch) {
             const sp = doc.createElement("span");
             sp.textContent = "⚠ İsim Uyuşmadı — Aktarım Engellendi";
             sp.style.cssText =
@@ -2433,9 +2553,17 @@
           const slotDef = resolveSlotDef(slotKey);
           const match = matchBySlot.get(slotKey);
           td.style.textAlign = "center";
-          td.style.backgroundColor = "#e0f2fe";
+          td.style.backgroundColor = isExcluded6000Row ? "#f1f5f9" : "#e0f2fe";
 
-          if (!match) {
+          if (isExcluded6000Row) {
+            const skipPill = doc.createElement("span");
+            skipPill.textContent = "Muaf";
+            skipPill.title =
+              "6000 ve üzeri okul numaralı öğrencilerde not ve performans girişi varsayılan olarak kapalıdır.";
+            skipPill.style.cssText =
+              "display:inline-block;padding:2px 6px;border-radius:5px;background:#526071;color:#ffffff;font-size:10px;font-weight:800;white-space:nowrap;";
+            td.appendChild(skipPill);
+          } else if (!match) {
             const dash = doc.createElement("span");
             dash.textContent = "—";
             dash.style.cssText = "color:#64748b;font-weight:700;";
@@ -2448,73 +2576,73 @@
               "display:inline-block;padding:1px 6px;border-radius:4px;background:#be123c;color:#ffffff;font-weight:900;font-size:11px;";
             td.appendChild(errBadge);
           } else {
-            const wrap = doc.createElement("div");
-            wrap.style.cssText =
-              "display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;";
-
             const valText = match.isAbsentG
               ? "G"
               : match.pktRow.score !== null && match.pktRow.score !== undefined && match.pktRow.score !== ""
                 ? String(Math.round(Number(match.pktRow.score)))
                 : "—";
 
-            const scorePill = doc.createElement("span");
-            scorePill.textContent = valText;
-            scorePill.title = `${slotDef.label} · Hızlı Oku Puanı: ${valText}${
+            const scoreMetaHint =
               match.pktRow.rawScore !== null && match.pktRow.rawScore !== undefined
                 ? ` (Ham: ${match.pktRow.rawScore}${match.pktRow.bonusDelta > 0 ? `, +${match.pktRow.bonusDelta} Ek` : ""})`
-                : ""
-            }`;
-            scorePill.style.cssText = match.isAbsentG
-              ? "display:inline-block;min-width:28px;padding:1px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;"
-              : valText === "—"
-                ? "display:inline-block;padding:1px 6px;border-radius:5px;background:#e2e8f0;color:#334155;font-size:11px;font-weight:800;"
-                : "display:inline-block;min-width:28px;padding:1px 7px;border-radius:5px;background:#047857;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;";
-            wrap.appendChild(scorePill);
+                : "";
 
             const hasEditableInput = Boolean(findCellScoreInput(cells[c]));
-            if (valText !== "—") {
-              if (hasEditableInput) {
-                const oneBtn = doc.createElement("button");
-                oneBtn.type = "button";
-                oneBtn.textContent = "↑ Aktar";
-                oneBtn.setAttribute("data-ho-transfer-one", slotKey);
-                oneBtn.title = `Yalnızca bu öğrencinin ${slotDef.label} puanını (${valText}) yukarıdaki e-Okul kutusuna aktar`;
-                oneBtn.style.cssText =
-                  "border:1px solid #075985;background:#0369a1;color:#ffffff;border-radius:4px;padding:1px 5px;font-size:9.5px;font-weight:800;cursor:pointer;line-height:1.2;";
-                oneBtn.addEventListener("click", () => {
-                  const res = transferSingleCellScore(doc, studentTr, slotKey, match.pktRow, {
-                    verifyName: opts.verifyName,
-                    skipAlreadyFilled: false,
-                    allowAbsentG: opts.allowAbsentG,
-                  });
-                  if (res.ok) {
-                    oneBtn.textContent = "✓ Aktarıldı";
-                    oneBtn.style.background = "#047857";
-                    oneBtn.style.borderColor = "#065f46";
-                  } else {
-                    oneBtn.textContent = "⚠ Kapalı";
-                    oneBtn.style.background = "#b45309";
-                  }
-                  if (typeof opts.onTransferEvent === "function") opts.onTransferEvent(res);
+
+            if (valText === "—") {
+              const emptyPill = doc.createElement("span");
+              emptyPill.textContent = "—";
+              emptyPill.style.cssText =
+                "display:inline-block;padding:1px 6px;border-radius:5px;background:#e2e8f0;color:#334155;font-size:11px;font-weight:800;";
+              td.appendChild(emptyPill);
+            } else if (hasEditableInput) {
+              // Birleşik tek tıklanabilir puan + ok düğmesi (ör. "75 ↑" -> tıklandığında "75 ✓")
+              const mergedBtn = doc.createElement("button");
+              mergedBtn.type = "button";
+              mergedBtn.textContent = `${valText} ↑`;
+              mergedBtn.setAttribute("data-ho-transfer-one", slotKey);
+              mergedBtn.setAttribute("data-ho-score-val", valText);
+              mergedBtn.title = `Tıklayın: ${slotDef.label} kutusuna ${valText} aktar${scoreMetaHint}`;
+              mergedBtn.style.cssText = match.isAbsentG
+                ? "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:2px 7px;border-radius:5px;border:1px solid #92400e;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;"
+                : "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:2px 7px;border-radius:5px;border:1px solid #065f46;background:#047857;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;";
+              mergedBtn.addEventListener("click", () => {
+                const res = transferSingleCellScore(doc, studentTr, slotKey, match.pktRow, {
+                  verifyName: opts.verifyName,
+                  skipAlreadyFilled: false,
+                  allowAbsentG: opts.allowAbsentG,
+                  exclude6000Plus: opts.exclude6000Plus,
                 });
-                wrap.appendChild(oneBtn);
-              } else {
-                const passiveSp = doc.createElement("span");
-                passiveSp.textContent = "Pasif";
-                passiveSp.title =
-                  "e-Okul veri girişi şu an pasif (salt-okunur). Giriş açıldığında tek tıkla aktarabilirsiniz.";
-                passiveSp.style.cssText =
-                  "display:inline-block;padding:0 4px;border-radius:4px;background:#cbd5e1;color:#0f172a;font-size:9px;font-weight:800;line-height:1.35;";
-                wrap.appendChild(passiveSp);
-              }
+                if (res.ok) {
+                  mergedBtn.textContent = `${valText} ✓`;
+                  mergedBtn.setAttribute("data-ho-transferred", "1");
+                  mergedBtn.style.background = match.isAbsentG ? "#9a3412" : "#0369a1";
+                  mergedBtn.style.borderColor = match.isAbsentG ? "#7c2d12" : "#075985";
+                  mergedBtn.title = `${valText} değeri e-Okul kutusuna aktarıldı (tekrar tıklayarak yeniden yazabilirsiniz).`;
+                } else {
+                  mergedBtn.textContent = `${valText} ⚠`;
+                  mergedBtn.style.background = "#b45309";
+                  mergedBtn.style.borderColor = "#92400e";
+                }
+                if (typeof opts.onTransferEvent === "function") opts.onTransferEvent(res);
+              });
+              td.appendChild(mergedBtn);
+            } else {
+              // Veri girişi pasifken tek satırlık sade puan rozeti
+              const scorePill = doc.createElement("span");
+              scorePill.textContent = valText;
+              scorePill.title = `${slotDef.label} · Hızlı Oku Puanı: ${valText}${scoreMetaHint} (e-Okul veri girişi şu an pasif / salt-okunur)`;
+              scorePill.style.cssText = match.isAbsentG
+                ? "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;"
+                : "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;";
+              td.appendChild(scorePill);
             }
-            td.appendChild(wrap);
           }
         } else if (
           c === totalCols - 1 &&
           validSlots.length > 1 &&
           !isReadOnlyMode &&
+          !isExcluded6000Row &&
           rowHasAnyMatch &&
           !rowHasMismatch
         ) {
@@ -2533,8 +2661,18 @@
                 verifyName: opts.verifyName,
                 skipAlreadyFilled: false,
                 allowAbsentG: opts.allowAbsentG,
+                exclude6000Plus: opts.exclude6000Plus,
               });
-              if (r.ok) okCnt++;
+              if (r.ok) {
+                okCnt++;
+                syncInlineSubrowPillState(
+                  doc,
+                  rowNo,
+                  m.slotKey,
+                  String(r.writtenValue),
+                  r.outcome === "ABSENT_G" ? "absent" : "filled"
+                );
+              }
             }
             if (okCnt > 0) {
               rowAllBtn.textContent = `✓ ${okCnt}`;
@@ -2568,6 +2706,7 @@
         <span style="padding:2px 6px;border-radius:5px;background:#e0f2fe;color:#075985;border:1px solid #7dd3fc;font-weight:800;font-size:11px">JSON ${versionsText}</span>
         <span style="padding:2px 6px;border-radius:5px;background:#dcfce7;color:#065f46;border:1px solid #86efac;font-weight:800;font-size:11px">Eşleşen: ${matchedStudents}</span>
         ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;font-size:11px">Girmedi (G): ${absentStudents}</span>` : ""}
+        ${skipped6000PlusStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#526071;color:#ffffff;font-weight:800;font-size:11px">6000+ Muaf: ${skipped6000PlusStudents}</span>` : ""}
         ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">Uyuşmazlık: ${mismatchStudents}</span>` : ""}
         ${unmatchedStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#1e293b;font-weight:700;font-size:11px">Pakette Yok: ${unmatchedStudents}</span>` : ""}
         <span style="padding:2px 6px;border-radius:5px;background:${isReadOnlyMode || hasEokulLockNotice ? "#fffbeb" : "#ecfdf5"};color:${isReadOnlyMode || hasEokulLockNotice ? "#92400e" : "#065f46"};border:1px solid ${isReadOnlyMode || hasEokulLockNotice ? "#f59e0b" : "#34d399"};font-weight:800;font-size:11px">${
@@ -2575,11 +2714,38 @@
             ? "🔒 Veri Girişi Pasif (Salt-Okunur Önizleme)"
             : hasEokulLockNotice
               ? "⚠️ e-Okul Kilidi Algılandı (Süre Dolmuş · Salt Önizleme Önerilir)"
-              : "🔓 Veri Girişi Açık — Tek Tek veya Toplu Aktarabilirsiniz"
+              : "🔓 Veri Girişi Açık — Puan Kutusuna (↑) Basarak Tek Tek veya Toplu Aktarın"
         }</span>`;
 
       const rightDiv = doc.createElement("div");
       rightDiv.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
+
+      // 6000+ öğrenci not/performans muafiyet kutusu (varsayılan seçili)
+      const label6000 = doc.createElement("label");
+      label6000.title =
+        "Varsayılan olarak 6000 ve üzeri okul numaralı öğrencilere sınav notu, proje ve ders etkinliklerine katılım (performans) girişi yapılmaz. Giriş yapmak için işareti kaldırabilirsiniz.";
+      label6000.style.cssText =
+        "display:inline-flex;align-items:center;gap:5px;padding:4px 8px;border-radius:6px;border:1px solid #94a3b8;background:#ffffff;color:#0f172a;font-size:11px;font-weight:800;cursor:pointer;";
+      const chk6000 = doc.createElement("input");
+      chk6000.type = "checkbox";
+      chk6000.id = "ho-banner-exclude-6000";
+      chk6000.checked = opts.exclude6000Plus !== false;
+      const txt6000 = doc.createElement("span");
+      txt6000.textContent = "6000+ Not/Performans Girişi Yok";
+      label6000.appendChild(chk6000);
+      label6000.appendChild(txt6000);
+      chk6000.addEventListener("change", () => {
+        const nextVal = Boolean(chk6000.checked);
+        if (typeof opts.onExclude6000Change === "function") {
+          opts.onExclude6000Change(nextVal);
+        }
+        renderInlinePreviewRows(
+          doc,
+          packetsBySlot,
+          Object.assign({}, opts, { exclude6000Plus: nextVal })
+        );
+      });
+      rightDiv.appendChild(label6000);
 
       if (!isReadOnlyMode) {
         const allBtn = doc.createElement("button");
@@ -2596,9 +2762,10 @@
             verifyName: opts.verifyName,
             skipAlreadyFilled: opts.skipAlreadyFilled,
             allowAbsentG: opts.allowAbsentG,
+            exclude6000Plus: chk6000.checked,
             filterByActiveClass: opts.filterByActiveClass,
           });
-          allBtn.textContent = `✓ Aktarıldı (${batchRes.totalFilled} + ${batchRes.totalAbsent}G)`;
+          allBtn.textContent = `✓ Aktarıldı (${batchRes.totalFilled} + ${batchRes.totalAbsent}G${batchRes.totalSkipped6000Plus > 0 ? ` · ${batchRes.totalSkipped6000Plus} Muaf` : ""})`;
           if (typeof opts.onTransferEvent === "function") opts.onTransferEvent(batchRes);
         });
         rightDiv.appendChild(allBtn);
@@ -2626,7 +2793,9 @@
       matchedStudents,
       absentStudents,
       mismatchStudents,
+      skipped6000PlusStudents,
       unmatchedStudents,
+      exclude6000Plus: opts.exclude6000Plus !== false,
       selectedSlots: validSlots,
       selectedSlotLabels: validSlots.map((k) => resolveSlotDef(k).label),
       isReadOnlyMode,
@@ -2650,6 +2819,7 @@
     let totalAbsent = 0;
     let totalMismatch = 0;
     let totalSkippedFilled = 0;
+    let totalSkipped6000Plus = 0;
 
     for (let idx = 0; idx < slots.length; idx++) {
       const slotKey = slots[idx];
@@ -2667,6 +2837,7 @@
         totalAbsent += res.absentCount || 0;
         totalMismatch += res.mismatchCount || 0;
         totalSkippedFilled += res.skippedFilledCount || 0;
+        totalSkipped6000Plus = Math.max(totalSkipped6000Plus, res.skipped6000PlusCount || 0);
       } else if (res.needsCheckboxActivation) {
         closedSlots.push({
           slotKey,
@@ -2685,6 +2856,7 @@
       totalAbsent,
       totalMismatch,
       totalSkippedFilled,
+      totalSkipped6000Plus,
       error:
         closedSlots.length === slots.length
           ? `Seçili sütun(lar) şu an pasif (salt-okunur): ${closedSlots.map((c) => c.slotLabel).join(", ")}.`
@@ -2695,6 +2867,7 @@
   root.HizliOkuEokulCore = {
     EXTENSION_NAME,
     VERSION: EXTENSION_VERSION,
+    STUDENT_NUMBER_6000_THRESHOLD,
     REPOSITORY_URL,
     BRIDGE_CHANNEL,
     BRIDGE_PROTOCOL_VERSION,
@@ -2708,6 +2881,7 @@
     createRosterBundlePayload,
     resolveSlotDef,
     normalizeNo,
+    isStudentNumber6000Plus,
     normalizeTrText,
     areNamesCompatible,
     parseEokulClassLabel,
@@ -3004,7 +3178,7 @@
 })();
   } else if (isEokulOrFile) {
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.4.0
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.4.2
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
  * - Gelen her Puan JSON paketini `Core.parseScorePacketByVersion` ile versiyon ve uyumluluk kontrolünden geçirir.
  * - Chrome, Edge ve Firefox Manifest V3 + Violentmonkey / Tampermonkey (.user.js) ile tam uyumludur.
@@ -3306,6 +3480,7 @@
     selectedPreviewSlots: ["yazili_1"],
     verifyName: true,
     skipAlreadyFilled: true,
+    exclude6000Plus: true,
     scorePacket: null,
     scorePacketsBySlot: {},
     pulledMap: {},
@@ -3638,6 +3813,10 @@
       }
       <label class="chk"><input type="checkbox" id="ho-chk-verify" ${uiState.verifyName ? "checked" : ""} /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
       <label class="chk"><input type="checkbox" id="ho-chk-skip-filled" ${uiState.skipAlreadyFilled ? "checked" : ""} /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
+      <div class="box" style="padding:6px 8px">
+        <label class="chk" style="align-items:flex-start"><input type="checkbox" id="ho-chk-exclude-6000" ${uiState.exclude6000Plus ? "checked" : ""} style="margin-top:2px" /> <span>6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)</span></label>
+        <div style="margin-top:3px;padding-left:20px;font-size:10.5px;color:#475569;line-height:1.35">Okul numarası <strong>6000 ve üzeri</strong> olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu / G aktarılmaz. Giriş yapmak isterseniz işareti kaldırabilirsiniz.</div>
+      </div>
       <div class="row-btns">
         <button type="button" class="btn btn-sky" id="ho-preview-rows-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>👁 Satır Altında Göster</button>
         <button type="button" class="btn btn-primary" id="ho-fill-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>${effectiveSelectedSlots.length > 1 ? `⬆ Tümünü Aktar (${effectiveSelectedSlots.length})` : "⬆ Kutulara Aktar"}</button>
@@ -3652,8 +3831,8 @@
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
           ? `<div class="box ok">
                <strong>Satır Altı Önizleme Eklendi ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
-               Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong> · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Her satırdaki ↑ Aktar ile tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
+               Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Her satırdaki puan kutusuna (ör. 75 ↑) basarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
              </div>`
           : ""
       }
@@ -3664,7 +3843,7 @@
                  <strong>Aktarım Özeti:</strong><br/>
                  Doldurulan: <strong>${uiState.lastFillResult.totalFilled ?? uiState.lastFillResult.filledCount ?? 0}</strong> ·
                  G: <strong>${uiState.lastFillResult.totalAbsent ?? uiState.lastFillResult.absentCount ?? 0}</strong> ·
-                 Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong> ·
+                 Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong>${(uiState.lastFillResult.totalSkipped6000Plus || uiState.lastFillResult.skipped6000PlusCount || 0) > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastFillResult.totalSkipped6000Plus ?? uiState.lastFillResult.skipped6000PlusCount}</strong>` : ""} ·
                  Uyuşmazlık: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
                  <div style="margin-top:4px;font-weight:800">Son kontrol sonrası e-Okul'daki <u>Kaydet</u> düğmesine manuel basın.</div>
                </div>`
@@ -3906,6 +4085,32 @@
     bind("ho-chk-skip-filled", "change", (e) => {
       uiState.skipAlreadyFilled = e.target.checked;
     });
+    bind("ho-chk-exclude-6000", "change", (e) => {
+      uiState.exclude6000Plus = e.target.checked;
+      if (document.getElementById("ho-inline-preview-banner")) {
+        const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
+        const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
+        const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
+        if (targetSlots.length > 0) {
+          uiState.lastPreviewResult = Core.renderInlinePreviewRows(
+            document,
+            uiState.scorePacketsBySlot,
+            {
+              selectedSlots: targetSlots,
+              verifyName: uiState.verifyName,
+              skipAlreadyFilled: uiState.skipAlreadyFilled,
+              allowAbsentG: true,
+              exclude6000Plus: uiState.exclude6000Plus,
+              onExclude6000Change: (nextVal) => {
+                uiState.exclude6000Plus = nextVal;
+                renderDock();
+              },
+            }
+          );
+          renderDock();
+        }
+      }
+    });
     bind("ho-open-slot-btn", "click", () => {
       const res = Core.activateSlotAndList(document, uiState.slotKey);
       uiState.notice = res.ok ? res.message : res.error;
@@ -3924,6 +4129,11 @@
           verifyName: uiState.verifyName,
           skipAlreadyFilled: uiState.skipAlreadyFilled,
           allowAbsentG: true,
+          exclude6000Plus: uiState.exclude6000Plus,
+          onExclude6000Change: (nextVal) => {
+            uiState.exclude6000Plus = nextVal;
+            renderDock();
+          },
         }
       );
       uiState.notice = uiState.lastPreviewResult.ok ? "" : uiState.lastPreviewResult.error;
@@ -3943,6 +4153,7 @@
           verifyName: uiState.verifyName,
           skipAlreadyFilled: uiState.skipAlreadyFilled,
           allowAbsentG: true,
+          exclude6000Plus: uiState.exclude6000Plus,
         }
       );
       uiState.notice = "";

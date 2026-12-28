@@ -2,6 +2,17 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.4.2] - 2026-12-28
+### Birleşik Tıklanabilir Puan + Ok Düğmesi (`75 ↑` → `75 ✓`), 6000+ Öğrenci Varsayılan Muafiyeti ve e-Okul Satır Renk Sabitleme
+- **Birleşik Puan + Aktar Düğmesi (`renderInlinePreviewRows`):**
+  - Alt satırda puan rozeti ve ayrı `↑ Aktar` butonunun alt alta gereksiz yer kaplaması kaldırıldı; artık puan ve ok işareti tek kompakt tıklanabilir düğmede birleştirildi (**`75 ↑`**, **`G ↑`**). Puanın kendisine basıldığında ilgili not doğrudan yukarıdaki e-Okul kutusuna aktarılır ve düğme yerinde **`75 ✓`** / **`G ✓`** durumuna döner (toplu aktarımda da tüm alt satır düğmeleri otomatik **`✓`** olur).
+- **6000 ve Üzeri Öğrenciler İçin Varsayılan Not/Performans Koruması (`isStudentNumber6000Plus` & `exclude6000Plus: true`):**
+  - Hem e-Okul üst önizleme şeridine (`#ho-banner-exclude-6000`), hem sayfa içi yüzen panele (`content-eokul.js`), hem araç çubuğu popup'ına (`popup.html/js`) hem de tek dosya test laboratuvarına varsayılan olarak seçili **`6000 ve üzeri öğrencilerde not ve performans girişi yapma (Varsayılan)`** onay kutusu ve açıklayıcı bilgilendirme eklendi.
+  - Seçili iken okul numarası `6000` ve üzeri olan öğrencilere sınav, proje ve ders etkinliklerine katılım (performans) notu veya `G` girişi yapılmaz; alt satırda net **`6000+ Muaf`** rozetiyle bilgilendirilir. Öğretmen dilerse kutunun işaretini kaldırarak 6000+ öğrenciler için de girişi açabilir.
+- **e-Okul Satır Renklendirme Tutarsızlığı Düzeltmesi (`markScoreInputEl`):**
+  - Önceki sürümde tüm `<tr>` satırına uygulanan açık yeşil arka plan (`#dcfce7`), fare satırlar üzerinden geçtikçe e-Okul'un kendi `onmouseout` betiği tarafından beyaza döndürülerek üst satırların beyaz, farenin durduğu satırın mavi, alt satırların yeşil görünmesine yol açıyor ve e-Okul'un seçmeli ders kredisi yeşil uyarısıyla karışabiliyordu.
+  - Artık `<tr>` arka planı ezilmez; yalnızca doldurulan not `<input>` kutusunun çerçevesi (`#047857` / `#b45309`) ve Ad Soyad yanındaki `✓` rozeti işaretlenir, böylece fare hareketinde tüm satırlar %100 tutarlı görünür.
+
 ## [1.4.1] - 2026-12-28
 ### Sınıf Uyuşmazlığı Koruması, Paketteki Sınıf Özeti ve e-Okul Kilit Bildirimi Algılama
 - **Sınıf Uyuşmazlığı Koruması (`summarizePacketClasses` & `buildPacketIndexForActiveClass`):**

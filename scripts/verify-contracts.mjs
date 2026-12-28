@@ -449,4 +449,243 @@ test("15. Sınıf uyuşmazlığı koruması: 5-O sayfasında yalnızca 6-E içer
   assert.deepEqual(Array.from(sumMatch.classes), ["5-O", "6-E"]);
 });
 
+test("16. 6000+ öğrenci numarası eşiği (isStudentNumber6000Plus) sınır testi", () => {
+  assert.equal(Core.STUDENT_NUMBER_6000_THRESHOLD, 6000);
+  assert.equal(Core.isStudentNumber6000Plus("5999"), false);
+  assert.equal(Core.isStudentNumber6000Plus("101"), false);
+  assert.equal(Core.isStudentNumber6000Plus("6000"), true);
+  assert.equal(Core.isStudentNumber6000Plus("6012"), true);
+  assert.equal(Core.isStudentNumber6000Plus("06005"), true);
+  assert.equal(Core.isStudentNumber6000Plus(""), false);
+});
+
+test("17. Birleşik puan+ok düğmesi (90 ↑ -> 90 ✓), tr boyamama ve 6000+ varsayılan muafiyeti", () => {
+  function makeMockNode(tag, text = "") {
+    const listeners = {};
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      readOnly: false,
+      className: "",
+      style: {},
+      dataset: {},
+      attrs: {},
+      children: [],
+      parentNode: null,
+      ownerDocument: null,
+      _text: text,
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      set innerHTML(v) {
+        this._text = String(v);
+      },
+      get innerHTML() {
+        return this._text;
+      },
+      setAttribute(k, v) {
+        this.attrs[k] = String(v);
+      },
+      getAttribute(k) {
+        return this.attrs[k] ?? null;
+      },
+      removeAttribute(k) {
+        delete this.attrs[k];
+      },
+      appendChild(ch) {
+        ch.parentNode = this;
+        ch.ownerDocument = this.ownerDocument;
+        this.children.push(ch);
+        return ch;
+      },
+      insertBefore(n, ref) {
+        n.parentNode = this;
+        n.ownerDocument = this.ownerDocument;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+      },
+      insertAdjacentElement(pos, n) {
+        if (pos === "afterend" && this.parentNode) {
+          n.parentNode = this.parentNode;
+          n.ownerDocument = this.ownerDocument;
+          const idx = this.parentNode.children.indexOf(this);
+          this.parentNode.children.splice(idx + 1, 0, n);
+        }
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+        this.parentNode = null;
+      },
+      addEventListener(ev, fn) {
+        listeners[ev] = listeners[ev] || [];
+        listeners[ev].push(fn);
+      },
+      click() {
+        for (const fn of listeners.click || []) fn({ target: this });
+      },
+      dispatchEvent() {},
+      focus() {},
+      blur() {},
+      cloneNode(deep) {
+        const copy = makeMockNode(this.tagName, this._text);
+        copy.id = this.id;
+        copy.className = this.className;
+        copy.attrs = { ...this.attrs };
+        if (deep) {
+          for (const ch of this.children) copy.appendChild(ch.cloneNode(true));
+        }
+        return copy;
+      },
+      querySelector(sel) {
+        return this.querySelectorAll(sel)[0] || null;
+      },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children) {
+            const matchInput =
+              sel.includes("input") && ch.tagName === "INPUT";
+            const matchSubRow =
+              sel === 'tr[data-ho-preview-subrow="1"]' &&
+              ch.tagName === "TR" &&
+              ch.getAttribute("data-ho-preview-subrow") === "1";
+            const matchBtnOne =
+              sel === "button[data-ho-transfer-one]" &&
+              ch.tagName === "BUTTON" &&
+              ch.getAttribute("data-ho-transfer-one") !== null;
+            const matchPill =
+              sel.includes(".ho-inline-status-pill") &&
+              ch.className === "ho-inline-status-pill";
+            const matchMark =
+              sel === "[data-ho-row-mark]" &&
+              ch.getAttribute("data-ho-row-mark") !== null;
+            const matchInpMark =
+              sel === "[data-ho-input-mark]" &&
+              ch.getAttribute("data-ho-input-mark") !== null;
+            if (matchInput || matchSubRow || matchBtnOne || matchPill || matchMark || matchInpMark) {
+              out.push(ch);
+            }
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  }
+
+  const rootDiv = makeMockNode("div");
+  const table = makeMockNode("table");
+  table.id = "dgListem";
+  const tbody = makeMockNode("tbody");
+  table.appendChild(tbody);
+  rootDiv.appendChild(table);
+
+  const classSel = {
+    tagName: "SELECT",
+    selectedIndex: 0,
+    options: [{ value: "6e", textContent: "6. Sınıf / E Şubesi" }],
+  };
+  const doc = {
+    defaultView: { Event: function MockEvent(t) { this.type = t; } },
+    getElementById(id) {
+      if (id === "dgListem") return table;
+      if (id === "ddlSinifiSubesi") return classSel;
+      if (id === "ho-inline-preview-banner") {
+        return rootDiv.children.find((c) => c.id === "ho-inline-preview-banner") || null;
+      }
+      return null;
+    },
+    querySelectorAll(sel) {
+      return rootDiv.querySelectorAll(sel);
+    },
+    createElement(tag) {
+      const el = makeMockNode(tag);
+      el.ownerDocument = doc;
+      return el;
+    },
+  };
+  rootDiv.ownerDocument = doc;
+  table.ownerDocument = doc;
+  tbody.ownerDocument = doc;
+
+  const hdr = doc.createElement("tr");
+  hdr.appendChild(doc.createElement("td")); hdr.children[0].textContent = "Okul No";
+  hdr.appendChild(doc.createElement("td")); hdr.children[1].textContent = "Adı Soyadı";
+  hdr.appendChild(doc.createElement("td")); hdr.children[2].textContent = "1.Sınav";
+  tbody.appendChild(hdr);
+
+  function addStudentRow(no, name) {
+    const tr = doc.createElement("tr");
+    const tdNo = doc.createElement("td"); tdNo.textContent = no;
+    const tdNm = doc.createElement("td"); tdNm.textContent = name;
+    const tdS1 = doc.createElement("td");
+    const inp = doc.createElement("input");
+    inp.type = "text";
+    tdS1.appendChild(inp);
+    tr.appendChild(tdNo);
+    tr.appendChild(tdNm);
+    tr.appendChild(tdS1);
+    tbody.appendChild(tr);
+    return { tr, inp };
+  }
+
+  const row101 = addStudentRow("101", "ÖRNEK ÖĞRENCİ BİR");
+  const row6012 = addStudentRow("6012", "ÖRNEK 6000+ ÖĞRENCİ");
+
+  const pkt = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", className: "6-E", score: 90, status: "SCORED" },
+      { schoolNumber: "6012", fullName: "ÖRNEK 6000+ ÖĞRENCİ", className: "6-E", score: 85, status: "SCORED" },
+    ],
+  };
+
+  // Varsayılan (exclude6000Plus: true): 101 için tek birleşik "90 ↑" düğmesi, 6012 için muaf rozeti!
+  const pv = Core.renderInlinePreviewRows(doc, pkt, { selectedSlots: ["yazili_1"] });
+  assert.equal(pv.ok, true);
+  assert.equal(pv.matchedStudents, 1);
+  assert.equal(pv.skipped6000PlusStudents, 1);
+
+  const subBtns = doc.querySelectorAll("button[data-ho-transfer-one]");
+  assert.equal(subBtns.length, 1, "Yalnızca 101 için birleşik puan+ok düğmesi olmalı (6012 muaf)");
+  assert.equal(subBtns[0].textContent, "90 ↑");
+  assert.doesNotMatch(subBtns[0].textContent, /Aktar/);
+
+  // Birleşik puan düğmesine basıldığında 101'in kutusu dolmalı, düğme "90 ✓" olmalı, tr arka planı yeşile boyanmamalı!
+  subBtns[0].click();
+  assert.equal(row101.inp.value, "90");
+  assert.equal(subBtns[0].textContent, "90 ✓");
+  assert.equal(row101.tr.style.backgroundColor || "", "", "tr arka plan rengi e-Okul hover ile çakışmaması için değiştirilmemeli");
+  assert.equal(row101.inp.style.border, "2px solid #047857");
+
+  // Toplu aktarım da 6012'yi varsayılan olarak atlamalı!
+  const bulkDef = Core.fillScoresIntoPage(doc, pkt, { skipAlreadyFilled: false });
+  assert.equal(bulkDef.ok, true);
+  assert.equal(bulkDef.filledCount, 1);
+  assert.equal(bulkDef.skipped6000PlusCount, 1);
+  assert.equal(row6012.inp.value, "");
+
+  // Öğretmen kutuyu kapatırsa (exclude6000Plus: false) 6012'ye de not aktarılabilmeli!
+  const bulkAllow = Core.fillScoresIntoPage(doc, pkt, { skipAlreadyFilled: false, exclude6000Plus: false });
+  assert.equal(bulkAllow.ok, true);
+  assert.equal(bulkAllow.filledCount, 2);
+  assert.equal(bulkAllow.skipped6000PlusCount, 0);
+  assert.equal(row6012.inp.value, "85");
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);
