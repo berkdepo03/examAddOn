@@ -1,8 +1,7 @@
 /*
- * Hızlı Oku Sayfa Köprüsü (content-hizlioku.js) — examAddOn v1.2.0
+ * Hızlı Oku Sayfa Köprüsü (content-hizlioku.js) — examAddOn v1.3.0
  * - Hızlı Oku web uygulaması ile e-Okul eklentisi arasında çift yönlü, versiyon denetimli yerel köprü kurar.
- * - `shared-eokul-core.js` ile tek sözleşme kaynağı üzerinden çalışır.
- * - Chrome, Edge ve Firefox (Manifest V3) ile tam uyumludur.
+ * - Hem Chrome/Edge/Firefox Manifest V3 hem de Violentmonkey / Tampermonkey (.user.js) ile tam uyumludur.
  */
 (function initHizliOkuSiteBridge() {
   "use strict";
@@ -14,12 +13,17 @@
 
   const CHANNEL = Core.BRIDGE_CHANNEL;
   const EXT_VERSION = Core.VERSION;
+  const pageWin =
+    typeof unsafeWindow !== "undefined" && unsafeWindow ? unsafeWindow : window;
   const extApi =
-    typeof browser !== "undefined" && browser.storage
+    window.__HIZLI_OKU_EXT_API__ ||
+    (typeof browser !== "undefined" && browser.storage
       ? browser
       : typeof chrome !== "undefined" && chrome.storage
         ? chrome
-        : null;
+        : null);
+  const RUNTIME_MODE =
+    (extApi && extApi.__runtimeMode) || "mv3-extension";
 
   function storageGet(keys) {
     return new Promise((resolve) => {
@@ -56,12 +60,13 @@
   }
 
   function postToPage(type, payload) {
-    window.postMessage(
+    pageWin.postMessage(
       {
         channel: CHANNEL,
         direction: "from-extension",
         type,
         version: EXT_VERSION,
+        runtimeMode: RUNTIME_MODE,
         bridgeProtocolVersion: Core.BRIDGE_PROTOCOL_VERSION,
         payload: payload || null,
       },
@@ -80,6 +85,7 @@
     postToPage("EXTENSION_READY", {
       extensionName: Core.EXTENSION_NAME,
       version: EXT_VERSION,
+      runtimeMode: RUNTIME_MODE,
       repositoryUrl: Core.REPOSITORY_URL,
       bridgeProtocolVersion: Core.BRIDGE_PROTOCOL_VERSION,
       supportedScorePacketSchema: contract.scorePacket,
@@ -123,8 +129,8 @@
     };
   }
 
-  window.addEventListener("message", async (event) => {
-    if (event.source !== window) return;
+  pageWin.addEventListener("message", async (event) => {
+    if (event.source !== pageWin && event.source !== window) return;
     const msg = event.data;
     if (!msg || msg.channel !== CHANNEL || msg.direction !== "from-site") return;
 
@@ -238,6 +244,13 @@
       if (area !== "local") return;
       if (changes.hoPendingRosterPush && changes.hoPendingRosterPush.newValue) {
         postToPage("ROSTER_BUNDLE_PUSHED", changes.hoPendingRosterPush.newValue);
+      }
+      if (changes.hoSitePullRequest && changes.hoSitePullRequest.newValue) {
+        postToPage("REQUEST_SITE_LIVE_SCORES", {
+          extensionVersion: EXT_VERSION,
+          runtimeMode: RUNTIME_MODE,
+          supportedScorePacketSchema: Core.getContractManifest().scorePacket,
+        });
       }
     });
   }

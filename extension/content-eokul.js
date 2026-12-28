@@ -1,8 +1,8 @@
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.2.0
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.3.0
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
  * - Gelen her Puan JSON paketini `Core.parseScorePacketByVersion` ile versiyon ve uyumluluk kontrolünden geçirir.
- * - Chrome, Edge ve Firefox (Manifest V3) ile tam uyumludur.
+ * - Chrome, Edge ve Firefox Manifest V3 + Violentmonkey / Tampermonkey (.user.js) ile tam uyumludur.
  */
 (function initEokulContentBridge() {
   "use strict";
@@ -16,11 +16,14 @@
   window.__HIZLI_OKU_EOKUL_CONTENT_LOADED__ = true;
 
   const extApi =
-    typeof browser !== "undefined" && browser.storage
+    window.__HIZLI_OKU_EXT_API__ ||
+    (typeof browser !== "undefined" && browser.storage
       ? browser
       : typeof chrome !== "undefined" && chrome.storage
         ? chrome
-        : null;
+        : null);
+  const RUNTIME_LABEL =
+    (extApi && extApi.__runtimeLabel) || (extApi ? "MV3 Eklenti" : "Yerel Panel");
 
   function storageGet(keys) {
     return new Promise((resolve) => {
@@ -223,6 +226,7 @@
     lastPreviewResult: null,
     lastFillResult: null,
     lastRosterResult: null,
+    confirmClearCache: false,
     notice: "",
     noticeTone: "info",
   };
@@ -376,7 +380,10 @@
       .btn-sky:hover { background: #075985; }
       .btn-amber { background: #b45309; border-color: #92400e; color: #ffffff; }
       .btn-amber:hover { background: #92400e; }
+      .btn-danger { background: #be123c; border-color: #9f1239; color: #ffffff; }
+      .btn-danger:hover { background: #9f1239; }
       .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      code { background: #e2e8f0; color: #0f172a; padding: 1px 4px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 10.5px; }
       .mini-list { max-height: 130px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff; }
       .mini-item { padding: 5px 7px; border-bottom: 1px solid #e2e8f0; font-size: 11px; line-height: 1.35; }
       .mini-item:last-child { border-bottom: 0; }
@@ -477,6 +484,7 @@
         <button type="button" class="btn btn-primary" id="ho-fill-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>${effectiveSelectedSlots.length > 1 ? `⬆ Tümünü Aktar (${effectiveSelectedSlots.length})` : "⬆ Kutulara Aktar"}</button>
       </div>
       <div class="row-btns">
+        ${extApi ? `<button type="button" class="btn btn-sky" id="ho-pull-site-scores-btn">🔄 Hızlı Oku'dan Canlı Çek</button>` : ""}
         <button type="button" class="btn" id="ho-upload-json-btn">📂 JSON Yükle / Sütun Ekle</button>
         <button type="button" class="btn" id="ho-clear-marks-btn">✕ Önizleme &amp; Vurgu Temizle</button>
       </div>
@@ -554,9 +562,39 @@
                  <button type="button" class="btn btn-primary" id="ho-push-roster-btn">Hızlı Oku'ya Direkt Aktar</button>
                  <button type="button" class="btn" id="ho-dl-roster-btn">Liste JSON İndir (v${escapeHtml(Core.ROSTER_BUNDLE_CONTRACT.currentVersion)})</button>
                </div>
+               ${
+                 uiState.confirmClearCache
+                   ? `<div class="box warn" style="margin-top:8px">
+                        <div>Eklentideki geçici sınıf listesi önbelleği temizlenecek (Hızlı Oku ve e-Okul verileri etkilenmez). Onaylıyor musunuz?</div>
+                        <div class="row-btns" style="margin-top:6px">
+                          <button type="button" class="btn btn-danger" id="ho-confirm-clear-cache-btn">Evet, Önbelleği Temizle</button>
+                          <button type="button" class="btn" id="ho-cancel-clear-cache-btn">Vazgeç</button>
+                        </div>
+                      </div>`
+                   : `<div class="row-btns" style="margin-top:6px">
+                        <button type="button" class="btn" id="ho-ask-clear-cache-btn">Geçici Önbelleği Temizle</button>
+                      </div>`
+               }
              </div>`
           : ""
       }
+    `;
+
+    const contract = Core.getContractManifest();
+    const infoTabHtml = `
+      <div class="box">
+        <strong>Sürüm &amp; JSON Veri Sözleşmesi:</strong>
+        <div style="margin-top:4px;line-height:1.55">
+          <div>• <strong>Eklenti:</strong> <code>${escapeHtml(contract.extensionName)} v${escapeHtml(contract.extensionVersion)}</code> (${escapeHtml(RUNTIME_LABEL)})</div>
+          <div>• <strong>Puan JSON:</strong> <code>${escapeHtml(contract.scorePacket.format)}</code> (<code>v${escapeHtml(contract.scorePacket.minVersion)}–v${escapeHtml(contract.scorePacket.maxKnownVersion)}</code>)</div>
+          <div>• <strong>Liste JSON:</strong> <code>${escapeHtml(contract.rosterBundle.format)}</code> (<code>v${escapeHtml(contract.rosterBundle.version)}</code>)</div>
+          <div>• <strong>Köprü Protokolü:</strong> <code>${escapeHtml(contract.bridgeChannel)}</code> (<code>v${escapeHtml(contract.bridgeProtocolVersion)}</code>)</div>
+          <div>• <strong>Depo:</strong> <code>${escapeHtml(contract.repositoryUrl)}</code></div>
+        </div>
+      </div>
+      <div class="box ok">
+        <strong>Güvenlik İlkeleri:</strong> %100 yerel çalışır, e-Okul <u>Kaydet</u> düğmesine asla otomatik basmaz, öğrenci silmez ve uyumsuz JSON ana sürümünü sessizce yüklemez.
+      </div>
     `;
 
     shadow.innerHTML = `
@@ -565,22 +603,23 @@
         <div class="head">
           <div>
             <div class="head-title">⚡ Hızlı Oku ↔ e-Okul (examAddOn v${escapeHtml(Core.VERSION)})</div>
-            <div class="head-sub">${escapeHtml(info.classMeta.shortClassName || info.classMeta.rawLabel || "Not Girişi")} · ${info.studentRowCount} öğr. · Puan JSON v${escapeHtml(Core.SCORE_PACKET_CONTRACT.supportedMajor)}.x</div>
+            <div class="head-sub">${escapeHtml(info.classMeta.shortClassName || info.classMeta.rawLabel || "Not Girişi")} · ${info.studentRowCount} öğr. · ${escapeHtml(RUNTIME_LABEL)}</div>
           </div>
           <button type="button" class="icon-btn" id="ho-close-btn" title="Simge durumuna küçült">Küçült ▾</button>
         </div>
         <div class="tabs" role="tablist">
           <button type="button" class="tab ${uiState.tab === "scores" ? "active" : ""}" data-tab="scores">1. Not Aktar</button>
-          <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster">2. Liste Çek (Kayıpsız)</button>
+          <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster">2. Liste Çek</button>
+          <button type="button" class="tab ${uiState.tab === "info" ? "active" : ""}" data-tab="info">3. Sürüm</button>
         </div>
         <div class="body">
           <div class="meta-bar">
             <span class="badge b-sky">${escapeHtml(info.classMeta.shortClassName || "Şube")}</span>
-            ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 28))}</span>` : ""}
-            <span class="badge b-ok">%100 Yerel</span>
+            ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 26))}</span>` : ""}
+            <span class="badge b-ok">${escapeHtml(RUNTIME_LABEL)}</span>
           </div>
           ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
-          ${uiState.tab === "scores" ? scoresTabHtml : rosterTabHtml}
+          ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : infoTabHtml}
         </div>
       </section>
     `;
@@ -673,6 +712,18 @@
       uiState.noticeTone = "ok";
       renderDock();
     });
+    bind("ho-pull-site-scores-btn", "click", async () => {
+      await storageSet({
+        hoSitePullRequest: {
+          requestedAt: Date.now(),
+          slotKey: uiState.slotKey,
+        },
+      });
+      uiState.notice =
+        "Açık Hızlı Oku sekmesinden canlı puan paketi istendi… (Hızlı Oku'da '4. e-Okul Aktarım' sekmesi açıksa birkaç an içinde otomatik güncellenir.)";
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
     bind("ho-upload-json-btn", "click", () => {
       const fi = shadow.getElementById("ho-score-file");
       if (fi) fi.click();
@@ -746,6 +797,27 @@
         payload
       );
       uiState.notice = `Öğrenci listesi JSON v${payload.schemaVersion} olarak indirildi (${classes.length} sınıf).`;
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+    bind("ho-ask-clear-cache-btn", "click", () => {
+      uiState.confirmClearCache = true;
+      renderDock();
+    });
+    bind("ho-cancel-clear-cache-btn", "click", () => {
+      uiState.confirmClearCache = false;
+      renderDock();
+    });
+    bind("ho-confirm-clear-cache-btn", "click", async () => {
+      uiState.pulledMap = {};
+      uiState.lastRosterResult = null;
+      uiState.confirmClearCache = false;
+      await storageSet({
+        hoPulledRostersByClass: {},
+        hoLastPulledRoster: null,
+        hoPendingRosterPush: null,
+      });
+      uiState.notice = "Geçici sınıf listesi önbelleği temizlendi.";
       uiState.noticeTone = "ok";
       renderDock();
     });

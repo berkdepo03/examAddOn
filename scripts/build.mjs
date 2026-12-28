@@ -2,8 +2,13 @@
 /**
  * examAddOn Sıfır Bağımlılıklı Paketleyici (scripts/build.mjs)
  * - Sürüm tutarlılığını (package.json == manifest.json == shared-eokul-core.js) doğrular.
- * - dist/examAddOn-vX.Y.Z.zip (Chrome / Edge / Firefox MV3 paketi) üretir.
- * - dist/hizli-oku-eokul-eklenti-test.html (Tek Dosya Test Laboratuvarı + Bookmarklet + Çevrimdışı ZIP Aracı) üretir.
+ * - Üretilen tek-dosya çıktıları (GitHub'dan doğrudan indirilebilir):
+ *     1) userscript/examAddOn.user.js           — Firefox Violentmonkey / Tampermonkey tek dosya (.user.js)
+ *     2) standalone/examAddOn-tek-dosya.html    — Tek dosya HTML test laboratuvarı + Violentmonkey indirici + Bookmarklet + ZIP
+ * - Yerel dağıtım çıktıları (dist/):
+ *     3) dist/examAddOn-vX.Y.Z.zip              — Chrome / Edge / Firefox Manifest V3 paketi
+ *     4) dist/examAddOn-vX.Y.Z.user.js          — Sürümlü Violentmonkey kopyası
+ *     5) dist/hizli-oku-eokul-eklenti-test.html — Tek dosya HTML kopyası
  */
 import fs from "node:fs";
 import path from "node:path";
@@ -14,6 +19,8 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const EXT_DIR = path.join(PROJECT_ROOT, "extension");
 const DIST_DIR = path.join(PROJECT_ROOT, "dist");
+const USERSCRIPT_DIR = path.join(PROJECT_ROOT, "userscript");
+const STANDALONE_DIR = path.join(PROJECT_ROOT, "standalone");
 
 const EXTENSION_FILES = [
   "manifest.json",
@@ -139,13 +146,230 @@ function escapeScriptJson(value) {
     .replace(/\u2029/g, "\\u2029");
 }
 
-function buildSingleHtmlTestPage(files, contract) {
+/**
+ * Tek Dosya Violentmonkey / Tampermonkey Userscript (.user.js) üreticisi:
+ * - Firefox Violentmonkey'e doğrudan sürükle-bırak veya GitHub Raw bağlantısıyla 1 tıkla kurulur.
+ * - GM_getValue / GM_setValue / GM_addValueChangeListener aracılığıyla Hızlı Oku sekmesi ile
+ *   canlı e-Okul (ve yerel .html) sekmeleri arasında gerçek zamanlı çift yönlü köprü kurar.
+ */
+function buildViolentmonkeyUserscript(files, contract) {
+  const version = contract.extensionVersion;
+  const rawUrl = "https://raw.githubusercontent.com/berkdepo03/examAddOn/main/userscript/examAddOn.user.js";
+  const coreSource = files["shared-eokul-core.js"].trim();
+  const contentEokulSource = files["content-eokul.js"].trim();
+  const contentSiteSource = files["content-hizlioku.js"].trim();
+
+  return `// ==UserScript==
+// @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
+// @namespace    https://github.com/berkdepo03/examAddOn
+// @version      ${version}
+// @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v${contract.scorePacket.minVersion}–v${contract.scorePacket.maxKnownVersion}) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
+// @author       berkdepo03
+// @homepageURL  https://github.com/berkdepo03/examAddOn
+// @supportURL   https://github.com/berkdepo03/examAddOn/issues
+// @downloadURL  ${rawUrl}
+// @updateURL    ${rawUrl}
+// @match        https://e-okul.meb.gov.tr/*
+// @match        http://localhost/*
+// @match        http://127.0.0.1/*
+// @match        http://192.168.*/*
+// @match        file:///*
+// @grant        GM_getValue
+// @grant        GM_setValue
+// @grant        GM_addValueChangeListener
+// @grant        GM_info
+// @grant        unsafeWindow
+// @run-at       document-idle
+// ==/UserScript==
+
+/*
+ * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
+ * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
+ * Sürüm: examAddOn v${version} | Puan JSON: v${contract.scorePacket.minVersion}–v${contract.scorePacket.maxKnownVersion} | Liste JSON: v${contract.rosterBundle.version}
+ */
+(function bootstrapExamAddOnUserscript() {
+  "use strict";
+
+  const WATCHED_KEYS = [
+    "hoScorePacket",
+    "hoScorePacketsBySlot",
+    "hoPulledRostersByClass",
+    "hoLastPulledRoster",
+    "hoPendingRosterPush",
+    "hoSiteRostersByClass",
+    "hoSitePullRequest",
+  ];
+
+  function createGmStorageExtApi() {
+    const hasSyncGm =
+      typeof GM_getValue === "function" && typeof GM_setValue === "function";
+    const hasAsyncGm =
+      typeof GM !== "undefined" &&
+      GM &&
+      typeof GM.getValue === "function" &&
+      typeof GM.setValue === "function";
+
+    const handlerName =
+      typeof GM_info !== "undefined" && GM_info && GM_info.scriptHandler
+        ? String(GM_info.scriptHandler)
+        : "Violentmonkey";
+
+    const listeners = new Set();
+    const memoryFallback = Object.create(null);
+
+    function emitChange(key, oldValue, newValue) {
+      const changes = { [key]: { oldValue, newValue } };
+      for (const fn of listeners) {
+        try {
+          fn(changes, "local");
+        } catch (err) {
+          console.error("[examAddOn userscript] storage listener hatası:", err);
+        }
+      }
+    }
+
+    if (typeof GM_addValueChangeListener === "function") {
+      for (const key of WATCHED_KEYS) {
+        try {
+          GM_addValueChangeListener(key, function onGmKeyChange(name, oldVal, newVal) {
+            emitChange(name, oldVal, newVal);
+          });
+        } catch {}
+      }
+    }
+
+    function readOne(key) {
+      if (hasSyncGm) {
+        try {
+          return Promise.resolve(GM_getValue(key, undefined));
+        } catch {
+          return Promise.resolve(undefined);
+        }
+      }
+      if (hasAsyncGm) {
+        return Promise.resolve(GM.getValue(key, undefined)).catch(() => undefined);
+      }
+      return Promise.resolve(memoryFallback[key]);
+    }
+
+    function writeOne(key, val) {
+      if (hasSyncGm) {
+        try {
+          const prev = GM_getValue(key, undefined);
+          GM_setValue(key, val);
+          if (typeof GM_addValueChangeListener !== "function") {
+            emitChange(key, prev, val);
+          }
+          return Promise.resolve(true);
+        } catch {
+          return Promise.resolve(false);
+        }
+      }
+      if (hasAsyncGm) {
+        return Promise.resolve(GM.getValue(key, undefined))
+          .then((prev) =>
+            Promise.resolve(GM.setValue(key, val)).then(() => {
+              if (typeof GM_addValueChangeListener !== "function") {
+                emitChange(key, prev, val);
+              }
+              return true;
+            })
+          )
+          .catch(() => false);
+      }
+      const prev = memoryFallback[key];
+      memoryFallback[key] = val;
+      emitChange(key, prev, val);
+      return Promise.resolve(true);
+    }
+
+    return {
+      __runtimeMode: "userscript",
+      __runtimeLabel: handlerName,
+      storage: {
+        local: {
+          get(keys, cb) {
+            const keyList = Array.isArray(keys)
+              ? keys
+              : typeof keys === "string"
+                ? [keys]
+                : keys && typeof keys === "object"
+                  ? Object.keys(keys)
+                  : WATCHED_KEYS;
+            const defaults =
+              keys && typeof keys === "object" && !Array.isArray(keys) ? keys : {};
+            const p = Promise.all(
+              keyList.map((k) =>
+                readOne(k).then((v) => [k, v !== undefined ? v : defaults[k]])
+              )
+            ).then((entries) => {
+              const out = {};
+              for (const [k, v] of entries) {
+                if (v !== undefined) out[k] = v;
+              }
+              if (typeof cb === "function") cb(out);
+              return out;
+            });
+            return p;
+          },
+          set(obj, cb) {
+            const entries = obj && typeof obj === "object" ? Object.entries(obj) : [];
+            const p = Promise.all(entries.map(([k, v]) => writeOne(k, v))).then(() => {
+              if (typeof cb === "function") cb();
+              return true;
+            });
+            return p;
+          },
+        },
+        onChanged: {
+          addListener(fn) {
+            if (typeof fn === "function") listeners.add(fn);
+          },
+          removeListener(fn) {
+            listeners.delete(fn);
+          },
+        },
+      },
+      runtime: {
+        onMessage: {
+          addListener() {},
+        },
+      },
+    };
+  }
+
+  window.__HIZLI_OKU_EXT_API__ = createGmStorageExtApi();
+
+  // 1. Çekirdek Motor (shared-eokul-core.js)
+${coreSource}
+
+  // 2. Sayfa Türüne Göre Köprü Başlatma
+  const loc = window.location;
+  const host = String((loc && loc.hostname) || "").toLowerCase();
+  const proto = String((loc && loc.protocol) || "").toLowerCase();
+  const isLocalSite =
+    (proto === "http:" || proto === "https:") &&
+    (host === "localhost" || host === "127.0.0.1" || /^192\.168\.\d+\.\d+$/.test(host));
+  const isEokulOrFile =
+    host === "e-okul.meb.gov.tr" || host.endsWith(".e-okul.meb.gov.tr") || proto === "file:";
+
+  if (isLocalSite) {
+${contentSiteSource}
+  } else if (isEokulOrFile) {
+${contentEokulSource}
+  }
+})();
+`;
+}
+
+function buildSingleHtmlTestPage(files, contract, userscriptSource) {
   const coreSource = files["shared-eokul-core.js"];
   const contentSource = files["content-eokul.js"];
 
   const bookmarkletSource = `(function(){try{if(document.getElementById('hizli-oku-eokul-dock-host')){var b=document.getElementById('hizli-oku-eokul-dock-host').shadowRoot&&document.getElementById('hizli-oku-eokul-dock-host').shadowRoot.getElementById('ho-open-btn');if(b)b.click();return;}${coreSource}\n${contentSource}}catch(e){console.error('examAddOn hatasi:',e);}})();`;
 
   const embeddedFilesJson = escapeScriptJson(files);
+  const embeddedUserscriptJson = escapeScriptJson(userscriptSource);
   const bookmarkletHrefJson = escapeScriptJson(
     "javascript:" + encodeURIComponent(bookmarkletSource)
   );
@@ -159,7 +383,7 @@ function buildSingleHtmlTestPage(files, contract) {
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width,initial-scale=1" />
-  <title>examAddOn v${version} — Hızlı Oku ↔ e-Okul Tek Dosya Test &amp; Yer İmi Aracı</title>
+  <title>examAddOn v${version} — Violentmonkey (.user.js), Test Laboratuvarı &amp; Kurulum Aracı (Tek Dosya)</title>
   <style>
     * { box-sizing: border-box; }
     body {
@@ -285,8 +509,8 @@ function buildSingleHtmlTestPage(files, contract) {
 <body>
   <header class="topbar">
     <div>
-      <h1>⚡ examAddOn v${version} — Hızlı Oku ↔ e-Okul Tek Dosya Test &amp; Yer İmi Aracı</h1>
-      <p>Bağımsız Eklenti Deposu (berkdepo03/examAddOn) · %100 Yerel · Versiyonlu JSON Sözleşmesi</p>
+      <h1>⚡ examAddOn v${version} — Tek Dosya Violentmonkey (.user.js), Test &amp; Kurulum Aracı</h1>
+      <p>Bağımsız Eklenti Deposu (berkdepo03/examAddOn) · %100 Yerel · Firefox Violentmonkey &amp; MV3 Uyumlu</p>
     </div>
     <div class="top-badges">
       <span class="top-pill">Eklenti v${version}</span>
@@ -297,12 +521,49 @@ function buildSingleHtmlTestPage(files, contract) {
 
   <div class="wrap">
     <nav class="nav-tabs" role="tablist">
-      <button type="button" class="nav-tab active" data-main-tab="lab">1. Canlı Test Laboratuvarı (Örnek + Kendi e-Okul HTML Dosyan)</button>
-      <button type="button" class="nav-tab" data-main-tab="bookmarklet">2. Kurulumsuz Yer İmi Aracı (Bookmarklet · Chrome &amp; Firefox)</button>
-      <button type="button" class="nav-tab" data-main-tab="install">3. Gerçek Chrome &amp; Firefox Eklentisi İndir (.zip)</button>
+      <button type="button" class="nav-tab active" data-main-tab="userscript">1. 🦊 Violentmonkey / Firefox Tek Dosya (.user.js)</button>
+      <button type="button" class="nav-tab" data-main-tab="lab">2. Canlı Test Laboratuvarı (Örnek + Kendi e-Okul HTML Dosyan)</button>
+      <button type="button" class="nav-tab" data-main-tab="bookmarklet">3. Kurulumsuz Yer İmi (Bookmarklet)</button>
+      <button type="button" class="nav-tab" data-main-tab="install">4. Chrome &amp; Firefox MV3 Eklentisi (.zip)</button>
     </nav>
 
-    <section id="pane-lab" class="pane">
+    <!-- SEKME 1: VIOLENTMONKEY / TAMPERMONKEY (.user.js) -->
+    <section id="pane-userscript" class="pane">
+      <div class="card">
+        <h2>1. Mozilla Firefox Violentmonkey İçin Tek Dosya Kurulum (<code>examAddOn.user.js</code>)</h2>
+        <p class="muted"><strong>Önemli Teknik Bilgi:</strong> Violentmonkey <code>.html</code> dosyalarını değil, yalnızca <code>// ==UserScript==</code> başlıklı tek dosya <code>.user.js</code> betiklerini sürükle-bırak ile kurar. Aşağıdaki tek tık indirme düğmesiyle gerçek <code>examAddOn.user.js</code> dosyasını indirip doğrudan Firefox penceresine (veya Violentmonkey paneline) sürükleyip bırakabilirsiniz.</p>
+
+        <div class="btn-row" style="margin:12px 0">
+          <button type="button" class="btn btn-ok" id="btn-download-userscript" style="padding:10px 16px;font-size:13px">🦊 examAddOn-v${version}.user.js İndir (Violentmonkey Sürükle-Bırak)</button>
+          <button type="button" class="btn btn-sky" id="btn-copy-userscript" style="padding:10px 14px;font-size:12.5px">📋 Userscript Kodunu Panoya Kopyala</button>
+          <a class="btn" href="https://raw.githubusercontent.com/berkdepo03/examAddOn/main/userscript/examAddOn.user.js" target="_blank" rel="noopener noreferrer" style="padding:10px 14px;font-size:12.5px">🌐 GitHub Raw ile 1 Tıkla Kur ↗</a>
+        </div>
+        <div id="userscript-status-msg" class="box ok hidden"></div>
+
+        <div class="grid-2" style="margin-top:10px">
+          <div class="box">
+            <h3>Yöntem A — Sürükle-Bırak (En Hızlı)</h3>
+            <ol style="margin:6px 0 0;padding-left:18px">
+              <li>Yukarıdaki yeşil düğmeden <code>examAddOn-v${version}.user.js</code> dosyasını indirin.</li>
+              <li>Firefox açıkken bu <code>.user.js</code> dosyasını doğrudan <strong>Firefox sekme alanına</strong> (veya Violentmonkey Kontrol Paneline) sürükleyip bırakın.</li>
+              <li>Violentmonkey kurulum ekranı otomatik açılır; <strong>Kurulumu Onayla (Confirm installation)</strong> düğmesine basın.</li>
+              <li>Artık hem canlı <code>e-okul.meb.gov.tr</code> hem <code>http://localhost</code> (Hızlı Oku) hem de yerel <code>.html</code> dosyalarında sağ altta <strong>⚡ examAddOn v${version}</strong> paneli otomatik çıkar!</li>
+            </ol>
+          </div>
+          <div class="box">
+            <h3>Yöntem B — Doğrudan Yapıştırarak veya GitHub'dan Otomatik Güncellemeli</h3>
+            <ol style="margin:6px 0 0;padding-left:18px">
+              <li>Violentmonkey eklentisi kurulu Firefox'ta yukarıdaki <strong>GitHub Raw ile 1 Tıkla Kur ↗</strong> bağlantısına tıklarsanız Violentmonkey doğrudan kurulum ekranını açar ve sonraki sürümlerde otomatik güncelleme kontrolü yapabilir.</li>
+              <li>İnternetsiz ortamda <strong>Userscript Kodunu Panoya Kopyala</strong> → Violentmonkey → <strong>+ (Yeni betik)</strong> → yapıştır &amp; kaydet yolunu da kullanabilirsiniz.</li>
+              <li><strong>Çift Yönlü Canlı Köprü Aktif:</strong> <code>GM_getValue</code> / <code>GM_setValue</code> / <code>GM_addValueChangeListener</code> sayesinde Hızlı Oku sekmesi ile e-Okul sekmesi arasında gerçek zamanlı puan aktarımı ve kayıpsız öğrenci listesi çekme tam çalışır.</li>
+            </ol>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- SEKME 2: CANLI TEST LABORATUVARI -->
+    <section id="pane-lab" class="pane hidden">
       <div class="grid-2">
         <div class="card">
           <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
@@ -358,7 +619,7 @@ function buildSingleHtmlTestPage(files, contract) {
 
         <div class="card">
           <h2>⚡ examAddOn v${version} Kontrol Paneli</h2>
-          <div class="muted">Gerçek Chrome/Firefox eklentisiyle birebir aynı <code>shared-eokul-core.js</code> ve versiyonlu JSON sözleşmesi ayrıştırıcısını çalıştırır.</div>
+          <div class="muted">Gerçek eklenti ve Violentmonkey betiğiyle birebir aynı <code>shared-eokul-core.js</code> ve versiyonlu JSON sözleşmesi ayrıştırıcısını çalıştırır.</div>
 
           <div class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
             <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">1. Not Girişi</button>
@@ -425,10 +686,11 @@ function buildSingleHtmlTestPage(files, contract) {
       </div>
     </section>
 
+    <!-- SEKME 3: BOOKMARKLET -->
     <section id="pane-bookmarklet" class="pane hidden">
       <div class="card">
-        <h2>2. Kurulumsuz Yer İmi Aracı (Bookmarklet — Chrome, Edge &amp; Firefox)</h2>
-        <p class="muted">Tarayıcıda geliştirici modu açmadan doğrudan gerçek <code>e-okul.meb.gov.tr</code> sayfasında veya kaydettiğiniz yerel <code>.html</code> dosyasında yüzen examAddOn panelini açmak için aşağıdaki yeşil düğmeyi yer imleri çubuğunuza sürükleyin:</p>
+        <h2>3. Kurulumsuz Yer İmi Aracı (Bookmarklet — Chrome, Edge &amp; Firefox)</h2>
+        <p class="muted">Herhangi bir eklenti veya Violentmonkey olmadan doğrudan e-Okul sayfasında paneli açmak için aşağıdaki yeşil düğmeyi yer imleri çubuğunuza sürükleyin:</p>
         <div style="margin:14px 0;display:flex;flex-wrap:wrap;align-items:center;gap:12px">
           <a id="bookmarklet-link" class="bookmarklet-pill" href="#">⚡ examAddOn v${version}</a>
           <button type="button" class="btn" id="btn-copy-bookmarklet">📋 Yer İmi Kodunu Kopyala</button>
@@ -437,9 +699,10 @@ function buildSingleHtmlTestPage(files, contract) {
       </div>
     </section>
 
+    <!-- SEKME 4: MV3 ZIP -->
     <section id="pane-install" class="pane hidden">
       <div class="card">
-        <h2>3. Gerçek Chrome, Edge ve Firefox Tarayıcı Eklentisi (.zip)</h2>
+        <h2>4. Gerçek Chrome, Edge ve Firefox Manifest V3 Eklentisi (.zip)</h2>
         <p class="muted">examAddOn v${version} Manifest V3 eklentisini çevrimdışı olarak aşağıdan paketleyip indirebilirsiniz:</p>
         <div class="btn-row" style="margin:12px 0">
           <button type="button" class="btn btn-ok" id="btn-build-zip-offline" style="padding:10px 16px;font-size:13px">📦 examAddOn v${version} Eklentisini İndir (.zip)</button>
@@ -455,6 +718,7 @@ function buildSingleHtmlTestPage(files, contract) {
     "use strict";
     const Core = window.HizliOkuEokulCore;
     const EMBEDDED_EXT_FILES = ${embeddedFilesJson};
+    const EMBEDDED_USERSCRIPT = ${embeddedUserscriptJson};
     const BOOKMARKLET_HREF = ${bookmarkletHrefJson};
 
     const SANDBOX_ROSTERS = {
@@ -479,7 +743,7 @@ function buildSingleHtmlTestPage(files, contract) {
         format: Core.SCORE_PACKET_CONTRACT.format,
         schemaVersion: Core.SCORE_PACKET_CONTRACT.maxKnownVersion,
         contractMajor: Core.SCORE_PACKET_CONTRACT.supportedMajor,
-        producer: { name: "Hızlı Oku", appVersion: "2.22.2", channel: "sample-test" },
+        producer: { name: "Hızlı Oku", appVersion: "2.22.3", channel: "sample-test" },
         source: "Hızlı Oku (Örnek Test Paketi)",
         examTitle: "1. Dönem 1. Yazılı (Örnek)",
         scopeLabel: "6-E",
@@ -501,7 +765,7 @@ function buildSingleHtmlTestPage(files, contract) {
         format: Core.SCORE_PACKET_CONTRACT.format,
         schemaVersion: Core.SCORE_PACKET_CONTRACT.maxKnownVersion,
         contractMajor: Core.SCORE_PACKET_CONTRACT.supportedMajor,
-        producer: { name: "Hızlı Oku", appVersion: "2.22.2", channel: "sample-test" },
+        producer: { name: "Hızlı Oku", appVersion: "2.22.3", channel: "sample-test" },
         source: "Hızlı Oku (Örnek 2. Sınav Paketi)",
         examTitle: "1. Dönem 2. Yazılı (Örnek)",
         scopeLabel: "6-E",
@@ -544,6 +808,32 @@ function buildSingleHtmlTestPage(files, contract) {
     function escapeHtml(s) {
       return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
     }
+
+    // Violentmonkey (.user.js) indirme & kopyalama
+    $("btn-download-userscript").addEventListener("click", () => {
+      const blob = new Blob([EMBEDDED_USERSCRIPT], { type: "text/javascript;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "examAddOn-v${version}.user.js";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 300);
+      const m = $("userscript-status-msg");
+      m.classList.remove("hidden");
+      m.textContent = "examAddOn-v${version}.user.js indirildi! Bu dosyayı doğrudan Firefox penceresine veya Violentmonkey paneline sürükleyip bırakın.";
+    });
+
+    $("btn-copy-userscript").addEventListener("click", async () => {
+      const m = $("userscript-status-msg");
+      m.classList.remove("hidden");
+      try {
+        await navigator.clipboard.writeText(EMBEDDED_USERSCRIPT);
+        m.textContent = "Userscript kodu panoya kopyalandı! Violentmonkey → '+' (Yeni Betik) ekranına yapıştırıp kaydedebilirsiniz.";
+      } catch {
+        m.textContent = "Pano erişimi engellendi; soldaki yeşil düğmeyle .user.js dosyasını doğrudan indirebilirsiniz.";
+      }
+    });
 
     function renderSandboxTable() {
       const selVal = $("ddlSinifiSubesi").value || "demo-6e";
@@ -598,7 +888,7 @@ function buildSingleHtmlTestPage(files, contract) {
       btn.addEventListener("click", () => {
         const t = btn.getAttribute("data-main-tab");
         document.querySelectorAll("[data-main-tab]").forEach((b) => b.classList.toggle("active", b === btn));
-        ["lab", "bookmarklet", "install"].forEach((id) => $("pane-" + id).classList.toggle("hidden", id !== t));
+        ["userscript", "lab", "bookmarklet", "install"].forEach((id) => $("pane-" + id).classList.toggle("hidden", id !== t));
       });
     });
 
@@ -915,18 +1205,40 @@ function main() {
   }
 
   fs.mkdirSync(DIST_DIR, { recursive: true });
+  fs.mkdirSync(USERSCRIPT_DIR, { recursive: true });
+  fs.mkdirSync(STANDALONE_DIR, { recursive: true });
 
+  // 1. Tek dosya Violentmonkey / Tampermonkey Userscript (.user.js)
+  const userscriptContent = buildViolentmonkeyUserscript(files, contract);
+  fs.writeFileSync(path.join(USERSCRIPT_DIR, "examAddOn.user.js"), userscriptContent, "utf8");
+  fs.writeFileSync(
+    path.join(DIST_DIR, `examAddOn-v${pkg.version}.user.js`),
+    userscriptContent,
+    "utf8"
+  );
+
+  // 2. Tek dosya Standalone HTML (Test + Violentmonkey indirici + Bookmarklet + ZIP)
+  const htmlContent = buildSingleHtmlTestPage(files, contract, userscriptContent);
+  fs.writeFileSync(
+    path.join(STANDALONE_DIR, "examAddOn-tek-dosya.html"),
+    htmlContent,
+    "utf8"
+  );
+  fs.writeFileSync(
+    path.join(DIST_DIR, "hizli-oku-eokul-eklenti-test.html"),
+    htmlContent,
+    "utf8"
+  );
+
+  // 3. Manifest V3 ZIP Paketi
   const zipName = `examAddOn-v${pkg.version}.zip`;
   const zipBuf = buildZipBuffer(files, "examAddOn");
   fs.writeFileSync(path.join(DIST_DIR, zipName), zipBuf);
 
-  const htmlName = "hizli-oku-eokul-eklenti-test.html";
-  const htmlContent = buildSingleHtmlTestPage(files, contract);
-  fs.writeFileSync(path.join(DIST_DIR, htmlName), htmlContent, "utf8");
-
   console.log(`[examAddOn build] OK — v${pkg.version}`);
+  console.log(`  - userscript/examAddOn.user.js (${Buffer.byteLength(userscriptContent, "utf8")} bytes)`);
+  console.log(`  - standalone/examAddOn-tek-dosya.html (${Buffer.byteLength(htmlContent, "utf8")} bytes)`);
   console.log(`  - dist/${zipName} (${zipBuf.length} bytes)`);
-  console.log(`  - dist/${htmlName} (${Buffer.byteLength(htmlContent, "utf8")} bytes)`);
   console.log(
     `  - Score Packet Contract: ${contract.scorePacket.format} (v${contract.scorePacket.minVersion}–v${contract.scorePacket.maxKnownVersion})`
   );

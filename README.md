@@ -1,6 +1,6 @@
 # examAddOn — Hızlı Oku ↔ e-Okul Bağımsız Tarayıcı Eklentisi
 
-**Sürüm:** `v1.2.1` · **Manifest:** V3 (Chrome / Edge / Firefox) · **Çalışma Modeli:** %100 Yerel (Harici Sunucu Yok)
+**Sürüm:** `v1.3.0` · **Biçimler:** Violentmonkey / Tampermonkey Tek Dosya (`.user.js`), Tek Dosya HTML, Chrome/Edge/Firefox Manifest V3 · **Çalışma Modeli:** %100 Yerel
 
 `examAddOn`, ana web uygulamasından ([Hızlı Oku / ExamAndRead](https://github.com/berkdepo03/ExamAndRead)) **tamamen bağımsız** olarak geliştirilen ve sürümlenen tarayıcı eklentisidir. İki proje birbirine **versiyonlu JSON veri sözleşmeleri** üzerinden bağlanır; böylece iki taraf farklı zamanlarda güncellense bile uyumsuzluk kaynaklı hatalar anında ve açıkça tespit edilir.
 
@@ -10,7 +10,7 @@
 
 | Bileşen / Sözleşme | Kimlik (`format` / kanal) | Geçerli Sürüm | Desteklenen Aralık |
 | :--- | :--- | :---: | :---: |
-| **Tarayıcı Eklentisi** | `examAddOn` (`extension/manifest.json`) | `v1.2.1` | — |
+| **Tarayıcı Eklentisi / Userscript** | `examAddOn` (`extension/manifest.json` & `userscript/examAddOn.user.js`) | `v1.3.0` | — |
 | **Puan Paketi (Hızlı Oku → Eklenti)** | `hizli-oku.eokul.score-packet` | `v1.1.0` | `v1.0.0 – v1.1.0` (`v1.x`) |
 | **Öğrenci Listesi Paketi (Eklenti → Hızlı Oku)** | `hizli-oku.eokul.roster-bundle` | `v1.0.0` | `v1.0.0` (`v1.x`) |
 | **Canlı Sekme Köprüsü** | `HIZLI_OKU_EOKUL_BRIDGE_V1` | `v1.1.0` | `v1.x` |
@@ -30,8 +30,12 @@
 
 ```text
 examAddOn/
+├── userscript/
+│   └── examAddOn.user.js        # 🦊 Firefox Violentmonkey / Tampermonkey tek dosya (.user.js)
+├── standalone/
+│   └── examAddOn-tek-dosya.html # 📄 Tek dosya HTML (Violentmonkey indirici + Test Lab + Bookmarklet + ZIP)
 ├── extension/                   # Tarayıcıya doğrudan yüklenebilir Manifest V3 eklenti klasörü
-│   ├── manifest.json            # Eklenti sürümü (1.2.0) ve içerik betiği tanımları
+│   ├── manifest.json            # Eklenti sürümü (1.3.0) ve içerik betiği tanımları
 │   ├── shared-eokul-core.js     # Çekirdek motor + versiyonlu JSON ayrıştırıcı + satır altı önizleme
 │   ├── content-eokul.js         # e-Okul sayfası Shadow DOM yüzen paneli
 │   ├── content-hizlioku.js      # Hızlı Oku sekmesi çift yönlü canlı köprüsü
@@ -43,17 +47,28 @@ examAddOn/
 ├── docs/
 │   └── JSON_DATA_CONTRACT.md    # Resmi JSON versiyonlama ve uyumluluk şartnamesi
 ├── scripts/
-│   ├── build.mjs                # Sıfır bağımlılıklı ZIP + tek dosya HTML test aracı üreticisi
-│   └── verify-contracts.mjs     # Sürüm tutarlılığı ve JSON adaptör testleri
-└── dist/                        # `npm run build` çıktıları (git dışı)
+│   ├── build.mjs                # Sıfır bağımlılıklı userscript + tek dosya HTML + MV3 ZIP üreticisi
+│   └── verify-contracts.mjs     # Sürüm tutarlılığı, JSON adaptör ve Violentmonkey testleri
+└── dist/                        # Yerel `npm run build` çıktıları (git dışı)
 ```
 
 ---
 
 ## Kurulum
 
-### Google Chrome / Microsoft Edge
-1. Bu depoyu klonlayın veya `npm run build` ile oluşturulan `dist/examAddOn-v1.2.1.zip` dosyasını bir klasöre çıkarın.
+### 🦊 Mozilla Firefox — Violentmonkey (En Hızlı · Tek Dosya Sürükle-Bırak)
+> **Not:** Violentmonkey `.html` dosyalarını değil, `// ==UserScript==` başlıklı tek dosya **`.user.js`** betiklerini kurar.
+
+1. **Doğrudan 1 Tıkla Kurulum (Otomatik Güncellemeli):** Violentmonkey kurulu Firefox'ta şu bağlantıyı açın:  
+   `https://raw.githubusercontent.com/berkdepo03/examAddOn/main/userscript/examAddOn.user.js`
+2. **Sürükle-Bırak Kurulum:** [`userscript/examAddOn.user.js`](userscript/examAddOn.user.js) dosyasını (veya [`standalone/examAddOn-tek-dosya.html`](standalone/examAddOn-tek-dosya.html) içinden indirilen `.user.js` dosyasını) doğrudan Firefox penceresine sürükleyip bırakın ve **Kurulumu Onayla** düğmesine basın.
+3. Canlı `e-okul.meb.gov.tr`, `http://localhost` (Hızlı Oku) ve yerel `.html` dosyaları arasında `GM_getValue / GM_setValue / GM_addValueChangeListener` ile **tam çift yönlü canlı köprü** otomatik çalışır.
+
+### 📄 Tek Dosya HTML (İndirilebilir Test, Violentmonkey İndirici, Bookmarklet & ZIP)
+- [`standalone/examAddOn-tek-dosya.html`](standalone/examAddOn-tek-dosya.html) dosyasını doğrudan indirip Firefox/Chrome'da açabilirsiniz; içinde `.user.js` indirme, canlı e-Okul HTML test laboratuvarı, kurulumsuz Bookmarklet ve çevrimdışı MV3 `.zip` paketleyici tek dosyada bulunur.
+
+### Google Chrome / Microsoft Edge (Manifest V3)
+1. Bu depoyu klonlayın veya `npm run build` ile oluşturulan `dist/examAddOn-v1.3.0.zip` dosyasını bir klasöre çıkarın.
 2. `chrome://extensions` (Edge: `edge://extensions`) adresini açın.
 3. Sağ üstten **Geliştirici modu** anahtarını açın.
 4. **Paketlenmemiş öğe yükle** butonuna tıklayıp `extension/` klasörünü (içinde `manifest.json` bulunan klasör) seçin.
@@ -77,9 +92,10 @@ npm run verify
 npm run build
 ```
 
-Üretilen dosyalar (`dist/`):
-- `dist/examAddOn-v1.2.1.zip` — Kuruluma hazır Manifest V3 eklenti paketi
-- `dist/hizli-oku-eokul-eklenti-test.html` — Kurulumsuz çevrimdışı test laboratuvarı, gerçek e-Okul HTML yükleyici, Bookmarklet ve offline ZIP üreticisi
+Üretilen dosyalar:
+- `userscript/examAddOn.user.js` — Violentmonkey / Tampermonkey tek dosya userscript (depoda takip edilir)
+- `standalone/examAddOn-tek-dosya.html` — Tek dosya HTML kurulum & test aracı (depoda takip edilir)
+- `dist/examAddOn-v1.3.0.zip` — Kuruluma hazır Manifest V3 eklenti paketi
 
 ---
 

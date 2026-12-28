@@ -2,6 +2,18 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.3.0] - 2026-12-28
+### Violentmonkey (Firefox) Tek Dosya Userscript (`.user.js`) ve Tek Dosya HTML Dağıtımı
+- **Violentmonkey / Tampermonkey Tek Dosya (`userscript/examAddOn.user.js`):**
+  - `scripts/build.mjs`, `extension/shared-eokul-core.js`, `extension/content-eokul.js` ve `extension/content-hizlioku.js` kaynaklarından doğrudan Firefox Violentmonkey'e sürükle-bırak veya GitHub Raw URL ile 1 tıkla kurulabilen tek dosya `userscript/examAddOn.user.js` üretir (`@downloadURL` / `@updateURL` destekli).
+  - `GM_getValue` / `GM_setValue` / `GM_addValueChangeListener` tabanlı çapraz sekme depolama adaptörü ve Firefox Xray sandbox uyumlu `unsafeWindow` köprüsü eklendi; böylece Violentmonkey altında da Hızlı Oku ↔ e-Okul arasında tam çift yönlü canlı aktarım çalışır.
+- **Yüzen Panel Tam Özellik Eşitliği (`extension/content-eokul.js`):**
+  - `🔄 Hızlı Oku'dan Canlı Çek` (çapraz sekme `hoSitePullRequest`), geçici önbellek temizleme (iki adımlı uygulama içi onay) ve `3. Sürüm` sözleşme bilgi sekmesi eklendi.
+- **Depoda Doğrudan İndirilebilir Tek Dosya HTML (`standalone/examAddOn-tek-dosya.html`):**
+  - GitHub'dan tek dosya olarak indirilebilen HTML aracı eklendi; ilk sekmesinde Violentmonkey `.user.js` indirme/kopyalama/kurulum rehberi, diğer sekmelerde canlı test laboratuvarı, Bookmarklet ve çevrimdışı MV3 `.zip` paketleyici yer alır.
+- **Genişletilmiş Otomatik Doğrulama (`scripts/verify-contracts.mjs`):**
+  - Violentmonkey userscript metadata + `GM_*` sandbox çalıştırma testi ve tek dosya HTML doğrulaması eklendi (12/12 test).
+
 ## [1.2.1] - 2026-12-28
 ### Geliştirme Anayasası ve Otomatik Git Yayın Kuralı
 - Bağımsız eklenti deposu için `AGENTS.md` eklendi: kontrast standardı, gerçek öğrenci verisi yasağı, versiyonlu JSON sözleşme takibi, sıfır-hata doğrulama (`npm run verify && npm run build`) ve otomatik `git commit` + `vX.Y.Z` tag + `git push origin main --tags` kuralları tanımlandı.

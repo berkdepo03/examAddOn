@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * examAddOn Sürüm ve JSON Sözleşme Doğrulama Testleri (scripts/verify-contracts.mjs)
+ * examAddOn Sürüm, JSON Sözleşme ve Violentmonkey Userscript Doğrulama Testleri
  */
 import assert from "node:assert/strict";
 import fs from "node:fs";
@@ -51,7 +51,7 @@ test("2. Puan Paketi v1.1.0 (güncel kanonik sözleşme) uyarısız kabul edilir
     format: "hizli-oku.eokul.score-packet",
     schemaVersion: "1.1.0",
     contractMajor: 1,
-    producer: { name: "Hızlı Oku", appVersion: "2.22.2", channel: "web-export" },
+    producer: { name: "Hızlı Oku", appVersion: "2.22.3", channel: "web-export" },
     targetSlot: "yazili_1",
     rows: [
       { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", className: "6-E", score: 92, status: "SCORED" },
@@ -169,6 +169,69 @@ test("10. JSON Schema dosyaları geçerli JSON olarak ayrıştırılır", () => 
   );
   assert.equal(s1.properties.format.const, Core.SCORE_PACKET_CONTRACT.format);
   assert.equal(s2.properties.format.const, Core.ROSTER_BUNDLE_CONTRACT.format);
+});
+
+test("11. Violentmonkey tek dosya userscript (userscript/examAddOn.user.js) başlığı ve GM köprüsü doğrulanır", () => {
+  const usPath = path.join(PROJECT_ROOT, "userscript", "examAddOn.user.js");
+  assert.ok(fs.existsSync(usPath), "userscript/examAddOn.user.js üretilmiş olmalı");
+  const usSrc = fs.readFileSync(usPath, "utf8");
+  assert.match(usSrc, /\/\/ ==UserScript==/);
+  assert.match(usSrc, new RegExp(`// @version\\s+${pkg.version.replace(/\./g, "\\.")}`));
+  assert.match(usSrc, /\/\/ @match\s+https:\/\/e-okul\.meb\.gov\.tr\/\*/);
+  assert.match(usSrc, /\/\/ @match\s+http:\/\/localhost\/\*/);
+  assert.match(usSrc, /\/\/ @match\s+file:\/\/\/\*/);
+  assert.match(usSrc, /\/\/ @grant\s+GM_getValue/);
+  assert.match(usSrc, /\/\/ @grant\s+GM_setValue/);
+  assert.match(usSrc, /\/\/ @grant\s+GM_addValueChangeListener/);
+
+  // Violentmonkey sandbox ortamında sözdizimi ve GM_* adaptör başlatma doğrulaması
+  const gmStore = new Map();
+  const gmListeners = new Map();
+  const posted = [];
+  const winMock = {
+    location: { protocol: "http:", hostname: "localhost", href: "http://localhost:3000/" },
+    addEventListener() {},
+    postMessage(msg) {
+      posted.push(msg);
+    },
+  };
+  const usSandbox = {
+    window: winMock,
+    unsafeWindow: winMock,
+    document: { title: "Hızlı Oku" },
+    console,
+    Promise,
+    setTimeout,
+    clearTimeout,
+    GM_info: { scriptHandler: "Violentmonkey" },
+    GM_getValue(k, def) {
+      return gmStore.has(k) ? gmStore.get(k) : def;
+    },
+    GM_setValue(k, v) {
+      const prev = gmStore.get(k);
+      gmStore.set(k, v);
+      const list = gmListeners.get(k) || [];
+      for (const cb of list) cb(k, prev, v, false);
+    },
+    GM_addValueChangeListener(k, cb) {
+      const list = gmListeners.get(k) || [];
+      list.push(cb);
+      gmListeners.set(k, list);
+    },
+  };
+  vm.runInNewContext(usSrc, usSandbox, { filename: "examAddOn.user.js" });
+  assert.ok(winMock.HizliOkuEokulCore, "Userscript çekirdeği yüklemeli");
+  assert.equal(winMock.__HIZLI_OKU_EXT_API__.__runtimeLabel, "Violentmonkey");
+  assert.equal(winMock.__HIZLI_OKU_SITE_BRIDGE_LOADED__, true);
+});
+
+test("12. Tek dosya HTML (standalone/examAddOn-tek-dosya.html) mevcut ve güncel sürümü içerir", () => {
+  const htmlPath = path.join(PROJECT_ROOT, "standalone", "examAddOn-tek-dosya.html");
+  assert.ok(fs.existsSync(htmlPath), "standalone/examAddOn-tek-dosya.html üretilmiş olmalı");
+  const html = fs.readFileSync(htmlPath, "utf8");
+  assert.match(html, new RegExp(`examAddOn v${pkg.version.replace(/\./g, "\\.")}`));
+  assert.match(html, /btn-download-userscript/);
+  assert.match(html, /\/\/ ==UserScript==/);
 });
 
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);
