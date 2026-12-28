@@ -673,17 +673,19 @@ test("17. Birleşik puan+ok düğmesi (90 ↑ -> 90 ✓), tr boyamama ve 6000+ v
   assert.equal(row101.tr.style.backgroundColor || "", "", "tr arka plan rengi e-Okul hover ile çakışmaması için değiştirilmemeli");
   assert.equal(row101.inp.style.border, "2px solid #047857");
 
-  // Toplu aktarım da 6012'yi varsayılan olarak atlamalı!
+  // Toplu aktarım: 101 zaten "90" (aynı not) olduğundan yeniden yazılmaz (alreadySameCount=1), 6012 varsayılan muaf!
   const bulkDef = Core.fillScoresIntoPage(doc, pkt, { skipAlreadyFilled: false });
   assert.equal(bulkDef.ok, true);
-  assert.equal(bulkDef.filledCount, 1);
+  assert.equal(bulkDef.filledCount, 0);
+  assert.equal(bulkDef.alreadySameCount, 1);
   assert.equal(bulkDef.skipped6000PlusCount, 1);
   assert.equal(row6012.inp.value, "");
 
-  // Öğretmen kutuyu kapatırsa (exclude6000Plus: false) 6012'ye de not aktarılabilmeli!
+  // Öğretmen kutuyu kapatırsa (exclude6000Plus: false) 6012'ye "85" aktarılır, 101 aynı kaldığı için dokunulmaz!
   const bulkAllow = Core.fillScoresIntoPage(doc, pkt, { skipAlreadyFilled: false, exclude6000Plus: false });
   assert.equal(bulkAllow.ok, true);
-  assert.equal(bulkAllow.filledCount, 2);
+  assert.equal(bulkAllow.filledCount, 1);
+  assert.equal(bulkAllow.alreadySameCount, 1);
   assert.equal(bulkAllow.skipped6000PlusCount, 0);
   assert.equal(row6012.inp.value, "85");
 });
@@ -1369,6 +1371,301 @@ test("25. Kontrollü bekleme takvimi, yavaş sayfa koruması ve bayat tablo enge
   assert.equal(resFresh.ready, true);
   assert.equal(resFresh.reason, "ready");
   assert.equal(resFresh.studentRowCount, 2);
+});
+
+test("26. Çoklu sınıf birleştirme, kapalı sütunda önizleme, ✓ Aynı / ⚠ Farklı koruması ve sıfır otomatik yazma (v1.7.0)", () => {
+  // 1) mergeScorePacketsByClass: 6-E varken 5-O gelince 6-E ASLA silinmemeli; 6-E güncellenince 5-O korunmalı!
+  const pkt6e = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "101", fullName: "DENEME ÖĞRENCİ BİR", className: "6-E", score: 88, status: "SCORED" },
+      { schoolNumber: "102", fullName: "DENEME ÖĞRENCİ İKİ", className: "6-E", score: 74, status: "SCORED" },
+      { schoolNumber: "103", fullName: "DENEME ÖĞRENCİ ÜÇ", className: "6-E", score: 92, status: "SCORED" },
+    ],
+  };
+  const pkt5o = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "201", fullName: "ÖRNEK BEŞİNCİ SINIF", className: "5-O", score: 95, status: "SCORED" },
+    ],
+  };
+  const merged = Core.mergeScorePacketsByClass(pkt6e, pkt5o);
+  assert.equal(merged.studentCount, 4, "6-E (3) + 5-O (1) birlikte korunmalı");
+  assert.equal(merged.mergedClassCount, 2);
+  const sum = Core.summarizePacketClasses(merged, "6-e");
+  assert.equal(sum.classMismatch, false, "6-E başka sınıf eklendikten sonra da mevcut kalmalı");
+  assert.equal(sum.activeClassRowCount, 3);
+
+  // 2) compareExistingAndTargetScore: empty / same / different ayrımları
+  assert.equal(Core.compareExistingAndTargetScore("", { score: 88 }).state, "empty");
+  assert.equal(Core.compareExistingAndTargetScore("88", { score: 88 }).state, "same");
+  assert.equal(Core.compareExistingAndTargetScore("70", { score: 88 }).state, "different");
+  assert.equal(Core.compareExistingAndTargetScore("G", { status: "ABSENT_G", score: "G" }).state, "same");
+
+  function mkNode(tag, text = "") {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      readOnly: false,
+      className: "",
+      title: "",
+      style: {},
+      dataset: {},
+      attrs: {},
+      children: [],
+      listeners: {},
+      parentNode: null,
+      ownerDocument: null,
+      _text: text,
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      set innerHTML(v) {
+        this._text = String(v);
+      },
+      get innerHTML() {
+        return this._text;
+      },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(ch) {
+        ch.parentNode = this;
+        ch.ownerDocument = this.ownerDocument;
+        this.children.push(ch);
+        return ch;
+      },
+      insertBefore(n, ref) {
+        n.parentNode = this;
+        n.ownerDocument = this.ownerDocument;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+      },
+      insertAdjacentElement(pos, el) {
+        if (pos === "afterend" && this.parentNode) {
+          el.parentNode = this.parentNode;
+          el.ownerDocument = this.ownerDocument;
+          const idx = this.parentNode.children.indexOf(this);
+          this.parentNode.children.splice(idx + 1, 0, el);
+        }
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      dispatchEvent(ev) {
+        const list = this.listeners[ev.type] || [];
+        for (const fn of list) fn({ target: this });
+      },
+      click() { this.dispatchEvent({ type: "click" }); },
+      cloneNode(deep) {
+        const cp = mkNode(this.tagName, this._text);
+        cp.id = this.id;
+        cp.value = this.value;
+        cp.attrs = { ...this.attrs };
+        if (deep) for (const ch of this.children) cp.appendChild(ch.cloneNode(true));
+        return cp;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            let hit = false;
+            if (sel === 'tr[data-ho-preview-subrow="1"]') hit = ch.tagName === "TR" && ch.attrs["data-ho-preview-subrow"] === "1";
+            else if (sel === "button[data-ho-transfer-one]") hit = ch.tagName === "BUTTON" && "data-ho-transfer-one" in ch.attrs;
+            else if (sel === 'span[data-ho-score-state="same"]') hit = ch.tagName === "SPAN" && ch.attrs["data-ho-score-state"] === "same";
+            else if (sel === 'span[data-ho-score-state="different"]') hit = ch.tagName === "SPAN" && ch.attrs["data-ho-score-state"] === "different";
+            else if (sel.includes("input")) hit = ch.tagName === "INPUT";
+            else if (sel === ".ho-inline-status-pill") hit = ch.className === "ho-inline-status-pill";
+            if (hit) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  }
+
+  function buildGradeDoc({ editable = true }) {
+    const wrap = mkNode("div");
+    const tbl = mkNode("table");
+    tbl.id = "dgListem";
+    const tbody = mkNode("tbody");
+    tbl.appendChild(tbody);
+    wrap.appendChild(tbl);
+    const sel = {
+      tagName: "SELECT",
+      selectedIndex: 0,
+      options: [{ value: "6e", textContent: "6. Sınıf / E Şubesi" }],
+    };
+    const doc = {
+      defaultView: { Event: function MockEvent(t) { this.type = t; } },
+      getElementById(id) {
+        if (id === "dgListem") return tbl;
+        if (id === "ddlSinifiSubesi") return sel;
+        if (id === "ho-inline-preview-banner") {
+          return wrap.children.find((c) => c.id === "ho-inline-preview-banner") || null;
+        }
+        return null;
+      },
+      querySelectorAll(s) { return wrap.querySelectorAll(s); },
+      createElement(t) { const el = mkNode(t); el.ownerDocument = doc; return el; },
+    };
+    wrap.ownerDocument = doc; tbl.ownerDocument = doc; tbody.ownerDocument = doc;
+
+    const hdr = doc.createElement("tr");
+    hdr.appendChild(doc.createElement("td")); hdr.children[0].textContent = "Okul No";
+    hdr.appendChild(doc.createElement("td")); hdr.children[1].textContent = "Adı Soyadı";
+    hdr.appendChild(doc.createElement("td")); hdr.children[2].textContent = "1.Sınav";
+    tbody.appendChild(hdr);
+
+    const inputs = {};
+    const addRow = (no, nm, existingVal) => {
+      const tr = doc.createElement("tr");
+      const tdNo = doc.createElement("td"); tdNo.textContent = no;
+      const tdNm = doc.createElement("td"); tdNm.textContent = nm;
+      const tdS1 = doc.createElement("td");
+      if (editable) {
+        const inp = doc.createElement("input");
+        inp.type = "text";
+        inp.value = existingVal;
+        tdS1.appendChild(inp);
+        inputs[no] = inp;
+      } else if (existingVal) {
+        const sp = doc.createElement("span");
+        sp.textContent = existingVal;
+        tdS1.appendChild(sp);
+      }
+      tr.appendChild(tdNo); tr.appendChild(tdNm); tr.appendChild(tdS1);
+      tbody.appendChild(tr);
+      return tr;
+    };
+
+    // 101: e-Okul'da zaten 88 var (AYNI) | 102: e-Okul'da 60 var (FARKLI: Hızlı Oku 74) | 103: e-Okul'da BOŞ (AKTARIMA HAZIR: 92)
+    addRow("101", "DENEME ÖĞRENCİ BİR", "88");
+    addRow("102", "DENEME ÖĞRENCİ İKİ", "60");
+    addRow("103", "DENEME ÖĞRENCİ ÜÇ", "");
+    return { doc, inputs };
+  }
+
+  // 3) AÇIK sütunda satır altı önizleme: ASLA otomatik yazmaz; 101 -> "✓ Aynı" (puan gizli), 102 -> "⚠ Farklı: 74" (korunur), 103 -> "92 ↑"
+  const openEnv = buildGradeDoc({ editable: true });
+  const pvOpen = Core.renderInlinePreviewRows(openEnv.doc, merged, { selectedSlots: ["yazili_1"] });
+  assert.equal(pvOpen.ok, true);
+  assert.equal(pvOpen.sameScoreStudents, 1);
+  assert.equal(pvOpen.diffScoreStudents, 1);
+  assert.equal(pvOpen.readyToTransferStudents, 1);
+  // Sıfır otomatik veri girişi: 103 boş kalmalı, 102'nin mevcut 60 notu bozulmamalı!
+  assert.equal(openEnv.inputs["103"].value, "", "Otomatik önizleme asla boş inputa otomatik puan yazmamalı!");
+  assert.equal(openEnv.inputs["102"].value, "60", "Farklı mevcut not korunmalı!");
+  assert.equal(openEnv.inputs["101"].value, "88");
+
+  const samePills = openEnv.doc.querySelectorAll('span[data-ho-score-state="same"]');
+  assert.equal(samePills.length, 1);
+  assert.equal(samePills[0].textContent, "✓ Aynı");
+  assert.doesNotMatch(samePills[0].textContent, /88/, "Aynı puan tekrar yazılmamalı, yalnızca '✓ Aynı' gösterilmeli");
+
+  const diffPills = openEnv.doc.querySelectorAll('span[data-ho-score-state="different"]');
+  assert.equal(diffPills.length, 1);
+  assert.equal(diffPills[0].textContent, "⚠ Farklı: 74");
+
+  const transferBtns = openEnv.doc.querySelectorAll("button[data-ho-transfer-one]");
+  assert.equal(transferBtns.length, 1, "Yalnızca boş olan 103 için aktarım düğmesi olmalı");
+  assert.equal(transferBtns[0].textContent, "92 ↑");
+
+  const openBanner = openEnv.doc.getElementById("ho-inline-preview-banner");
+  assert.match(openBanner.textContent, /✓ Aynı \(Girilmiş\): 1/);
+  assert.match(openBanner.textContent, /⚠ Farklı Not \(Korundu\): 1/);
+  assert.match(openBanner.textContent, /Otomatik Yazılmaz/);
+
+  // Toplu aktarımda da (varsayılan skipAlreadyFilled: true) 102'nin 60 notu ASLA ezilmemeli, yalnızca 103 doldurulmalı!
+  const fillRes = Core.fillScoresIntoPage(openEnv.doc, merged, { targetSlot: "yazili_1" });
+  assert.equal(fillRes.ok, true);
+  assert.equal(fillRes.filledCount, 1);
+  assert.equal(fillRes.alreadySameCount, 1);
+  assert.equal(fillRes.skippedDiffCount, 1);
+  assert.equal(openEnv.inputs["102"].value, "60", "Farklı not toplu aktarımda da korunmalı");
+  assert.equal(openEnv.inputs["103"].value, "92");
+
+  // 4) KAPALI / salt-okunur sütunda (checkbox işaretli değilken) bile 6-E için ASLA "not bulunmamaktadır" çıkmamalı!
+  const closedEnv = buildGradeDoc({ editable: false });
+  const pvClosed = Core.renderInlinePreviewRows(closedEnv.doc, merged, { selectedSlots: ["yazili_1"] });
+  assert.equal(pvClosed.ok, true, "Kapalı sütunda da 6-E notları önizlenmeli, hatalı 'not bulunmamaktadır' çıkmamalı");
+  assert.equal(pvClosed.isReadOnlyMode, true);
+  assert.equal(pvClosed.sameScoreStudents, 1);
+  assert.equal(pvClosed.diffScoreStudents, 1);
+  assert.equal(pvClosed.readyToTransferStudents, 1);
+  const closedBanner = closedEnv.doc.getElementById("ho-inline-preview-banner");
+  assert.doesNotMatch(closedBanner.textContent, /not bulunmamaktadır/i);
+  assert.match(closedBanner.textContent, /Not Girişi Kapalı/);
+});
+
+test("27. Yeni OYSS Not Aktar sekmesi ve soru bazlı (S1..Sn) sayfa algılayıcısı (v1.7.0)", () => {
+  const mkC = (txt, hasInput = false) => ({
+    tagName: "TD",
+    textContent: txt,
+    children: hasInput ? [{ tagName: "INPUT", type: "text", disabled: false, readOnly: false }] : [],
+  });
+  const oyssTbl = {
+    tagName: "TABLE",
+    children: [
+      {
+        tagName: "TBODY",
+        children: [
+          { tagName: "TR", getAttribute() { return null; }, children: [mkC("Okul No"), mkC("Adı Soyadı"), mkC("S1"), mkC("S2"), mkC("S3"), mkC("S4")] },
+          { tagName: "TR", getAttribute() { return null; }, children: [mkC("101"), mkC("ÖRNEK ÖĞRENCİ"), mkC("", true), mkC("", true), mkC("", true), mkC("", true)] },
+        ],
+      },
+    ],
+    querySelectorAll() {
+      return [
+        { type: "text", disabled: false, readOnly: false },
+        { type: "text", disabled: false, readOnly: false },
+        { type: "text", disabled: false, readOnly: false },
+        { type: "text", disabled: false, readOnly: false },
+      ];
+    },
+  };
+  const oyssDoc = {
+    title: "e-Okul OYSS Ortak Yazılı Sınav Not Girişi",
+    location: { href: "https://e-okul.meb.gov.tr/IlkOgretim/OKL/OYSS_NotGirisi.aspx" },
+    body: { textContent: "OYSS Ortak Yazılı Sınav Sistemi Soru Bazlı Puan Girişi" },
+    querySelectorAll(sel) { return sel === "table" ? [oyssTbl] : []; },
+  };
+  const oyssRes = Core.detectOyssPageSkeleton(oyssDoc);
+  assert.equal(oyssRes.isOyssPage, true);
+  assert.equal(oyssRes.questionColumnCount, 4);
+  assert.deepEqual(Array.from(oyssRes.questionHeaders), ["S1", "S2", "S3", "S4"]);
+  assert.equal(oyssRes.editableInputCount, 4);
+
+  const popupHtml = fs.readFileSync(path.join(PROJECT_ROOT, "extension", "popup.html"), "utf8");
+  assert.match(popupHtml, /data-tab="oyss".*OYSS Not Aktar/);
+
+  const usSrc = fs.readFileSync(path.join(PROJECT_ROOT, "userscript", "examAddOn.user.js"), "utf8");
+  assert.match(usSrc, /data-tab="oyss"/);
+  assert.match(usSrc, /OYSS Not Aktar/);
+
+  const htmlSrc = fs.readFileSync(path.join(PROJECT_ROOT, "standalone", "examAddOn-tek-dosya.html"), "utf8");
+  assert.match(htmlSrc, /data-ext-tab="oyss"/);
+  assert.match(htmlSrc, /OYSS Not Aktar/);
 });
 
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

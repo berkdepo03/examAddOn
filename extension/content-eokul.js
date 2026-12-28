@@ -1,9 +1,9 @@
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.6.1
- * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
- * - Kontrollü bekleme ve sayfa hazır doğrulamalı otomatik çoklu sınıf gezgini (ASP.NET PostBack/UpdatePanel dayanıklı) ile
- *   sınıfları gezerek ana branş üzerinden listeleri kayıpsız çeker ve Durum Tablosunda (Liste · 1.Y · 2.Y · Etkinlik · Proje) onaylar.
- * - 4 simgeli sekme (📝 Not Aktar · 👥 Liste Çek · 📊 Durum · ⚙️ Ayarlar) + başlıkta ? (Kullanım Rehberi & Sürüm).
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.7.0
+ * - Gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) ve OYSS soru bazlı not girişi sayfalarında etkinleşir.
+ * - Sınıflar arası puan paketlerini birleştirir; satır altında yalnızca önizleme yapar (asla otomatik yazmaz),
+ *   mevcut e-Okul notlarıyla kıyaslayarak aynı notlarda "✓ Aynı", farklı notlarda "⚠ Farklı" uyarısı gösterir.
+ * - 5 simgeli saran sekme (📝 Not Aktar · 📋 OYSS Not Aktar · 👥 Liste Çek · 📊 Durum · ⚙️ Ayarlar) + başlıkta ? Yardım/Sürüm.
  */
 (function initEokulContentBridge() {
   "use strict";
@@ -13,7 +13,10 @@
   if (window.__HIZLI_OKU_EOKUL_CONTENT_LOADED__) return;
 
   const pageCheck = Core.detectEokulPage(document);
-  if (!pageCheck.isEokulLike) return;
+  const oyssCheck = Core.detectOyssPageSkeleton
+    ? Core.detectOyssPageSkeleton(document)
+    : { isOyssPage: false };
+  if (!pageCheck.isEokulLike && !oyssCheck.isOyssPage) return;
   window.__HIZLI_OKU_EOKUL_CONTENT_LOADED__ = true;
 
   const extApi =
@@ -810,7 +813,7 @@
   const uiState = {
     open: false,
     helpOpen: false,
-    tab: "scores", // "scores" | "roster" | "progress" | "settings"
+    tab: oyssCheck.isOyssPage && !pageCheck.isEokulLike ? "oyss" : "scores", // "scores" | "oyss" | "roster" | "progress" | "settings"
     slotKey: "yazili_1",
     selectedPreviewSlots: ["yazili_1"],
     settings: Core.normalizeUserSettings(),
@@ -826,6 +829,7 @@
     lastFillResult: null,
     lastRosterResult: null,
     confirmClearCache: false,
+    confirmClearScores: false,
     notice: "",
     noticeTone: "info",
   };
@@ -933,11 +937,15 @@
     extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg !== "object") return false;
       if (msg.type === "EOKUL_INSPECT_PAGE") {
+        const oyssInfo = Core.detectOyssPageSkeleton
+          ? Core.detectOyssPageSkeleton(document)
+          : { isOyssPage: false };
         // Eğer bu sayfada otomatik çekim zaten çalıştıysa onun değişiklik karşılaştırmasını koru!
         if (uiState.liveRosterComparison && uiState.liveRosterComparison.ok) {
           sendResponse({
             ok: true,
             info: Core.detectEokulPage(document),
+            oyssInfo,
             contract: Core.getContractManifest(),
             settings: uiState.settings,
             rosterComparison: uiState.liveRosterComparison,
@@ -950,6 +958,7 @@
             sendResponse({
               ok: true,
               info: Core.detectEokulPage(document),
+              oyssInfo,
               contract: Core.getContractManifest(),
               settings: uiState.settings,
               rosterComparison: cmpRes && cmpRes.ok ? cmpRes.comparison : null,
@@ -960,6 +969,7 @@
             sendResponse({
               ok: true,
               info: Core.detectEokulPage(document),
+              oyssInfo,
               contract: Core.getContractManifest(),
               settings: uiState.settings,
               rosterComparison: null,
@@ -1115,13 +1125,16 @@
       preferredSlot || parsed.packet.targetSlot || uiState.slotKey || "yazili_1"
     ).key;
     const normalized = Object.assign({}, parsed.packet, { targetSlot: sk });
-    uiState.scorePacketsBySlot[sk] = normalized;
-    uiState.scorePacket = normalized;
+    const merged = Core.mergeScorePacketsByClass
+      ? Core.mergeScorePacketsByClass(uiState.scorePacketsBySlot[sk], normalized)
+      : normalized;
+    uiState.scorePacketsBySlot[sk] = merged;
+    uiState.scorePacket = merged;
     uiState.slotKey = sk;
     if (!uiState.selectedPreviewSlots.includes(sk)) {
       uiState.selectedPreviewSlots = [...uiState.selectedPreviewSlots, sk];
     }
-    return parsed;
+    return Object.assign({}, parsed, { packet: merged });
   }
 
   function escapeHtml(s) {
@@ -1468,10 +1481,25 @@
            </div>`
         : "";
 
-    const activeClassSummary =
-      activePkt && Core.summarizePacketClasses
-        ? Core.summarizePacketClasses(activePkt, info.classMeta.canonicalKey)
-        : null;
+    const activeClassSummary = (() => {
+      if (!Core.summarizePacketClasses || loadedSlotKeys.length === 0) return null;
+      const allRowsCombined = [];
+      const matchingSlotLabels = [];
+      for (const sk of loadedSlotKeys) {
+        const pkt = uiState.scorePacketsBySlot[sk];
+        if (!pkt || !Array.isArray(pkt.rows)) continue;
+        allRowsCombined.push(...pkt.rows);
+        const sSlot = Core.summarizePacketClasses(pkt, info.classMeta.canonicalKey);
+        if (sSlot && sSlot.hasClassLabels && !sSlot.classMismatch && sSlot.activeClassRowCount > 0) {
+          matchingSlotLabels.push(Core.resolveSlotDef(sk).label);
+        }
+      }
+      const combined = Core.summarizePacketClasses(
+        { rows: allRowsCombined },
+        info.classMeta.canonicalKey
+      );
+      return Object.assign({}, combined, { matchingSlotLabels });
+    })();
     const packetClassesShortText =
       activeClassSummary && activeClassSummary.classes.length > 0
         ? activeClassSummary.classes.slice(0, 6).join(", ") +
@@ -1546,32 +1574,87 @@
       <div class="row-btns">
         ${extApi ? `<button type="button" class="btn btn-sky" id="ho-pull-site-scores-btn">🔄 Hızlı Oku'dan Canlı Çek</button>` : ""}
         <button type="button" class="btn" id="ho-upload-json-btn">📂 Not Dosyası Yükle</button>
-        <button type="button" class="btn" id="ho-clear-marks-btn">✕ Önizleme &amp; Vurgu Temizle</button>
+        <button type="button" class="btn" id="ho-clear-marks-btn">✕ Önizleme Temizle</button>
       </div>
+      ${
+        loadedSlotKeys.length > 0
+          ? uiState.confirmClearScores
+            ? `<div class="box warn">
+                 <div>Eklentideki yüklü tüm not paketleri temizlenecek (e-Okul veya Hızlı Oku verileri etkilenmez). Onaylıyor musunuz?</div>
+                 <div class="row-btns" style="margin-top:6px">
+                   <button type="button" class="btn btn-danger" id="ho-confirm-clear-scores-btn">Evet, Yüklü Notları Temizle</button>
+                   <button type="button" class="btn" id="ho-cancel-clear-scores-btn">Vazgeç</button>
+                 </div>
+               </div>`
+            : `<div class="row-btns">
+                 <button type="button" class="btn" id="ho-ask-clear-scores-btn">Yüklü Notları Temizle</button>
+               </div>`
+          : ""
+      }
       <input type="file" id="ho-score-file" accept=".json,application/json" class="hidden-input" />
       ${
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
-          ? `<div class="box ok">
+          ? `<div class="box ${uiState.lastPreviewResult.diffScoreStudents > 0 ? "warn" : "ok"}">
                <strong>Satır Altı Önizleme ${s.autoPreviewScores ? "(Otomatik Aktif)" : "Eklendi"} ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
-               Not Hazır: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · İsim Uyuşmazlığı: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi.</em>" : "<br/><em>Aktarım otomatik yapılmaz — her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
+               Aktarıma Hazır: <strong>${uiState.lastPreviewResult.readyToTransferStudents ?? uiState.lastPreviewResult.matchedStudents}</strong>${uiState.lastPreviewResult.sameScoreStudents > 0 ? ` · ✓ Aynı: <strong>${uiState.lastPreviewResult.sameScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.diffScoreStudents > 0 ? ` · ⚠ Farklı (Korundu): <strong>${uiState.lastPreviewResult.diffScoreStudents}</strong>` : ""} · G: <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi (mevcut notlarla kıyaslandı).</em>" : "<br/><em>Otomatik aktarım yapılmaz — yalnızca boş kutulardaki puan düğmesine (ör. 75 ↑) tıkladığınızda aktarılır; aynı notlar '✓ Aynı', farklı notlar korunur.</em>"}
              </div>`
           : ""
       }
       ${
         uiState.lastFillResult
           ? uiState.lastFillResult.ok
-            ? `<div class="box ${(uiState.lastFillResult.totalMismatch || uiState.lastFillResult.mismatchCount || 0) > 0 ? "err" : "ok"}">
+            ? `<div class="box ${(uiState.lastFillResult.totalMismatch || uiState.lastFillResult.mismatchCount || 0) > 0 ? "err" : (uiState.lastFillResult.totalSkippedDiff || uiState.lastFillResult.skippedDiffCount || 0) > 0 ? "warn" : "ok"}">
                  <strong>Aktarım Özeti:</strong><br/>
                  Doldurulan: <strong>${uiState.lastFillResult.totalFilled ?? uiState.lastFillResult.filledCount ?? 0}</strong> ·
                  G: <strong>${uiState.lastFillResult.totalAbsent ?? uiState.lastFillResult.absentCount ?? 0}</strong> ·
-                 Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong>${(uiState.lastFillResult.totalSkipped6000Plus || uiState.lastFillResult.skipped6000PlusCount || 0) > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastFillResult.totalSkipped6000Plus ?? uiState.lastFillResult.skipped6000PlusCount}</strong>` : ""} ·
-                 İsim Uyuşmazlığı: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
+                 ✓ Aynı: <strong>${uiState.lastFillResult.totalAlreadySame ?? uiState.lastFillResult.alreadySameCount ?? 0}</strong> ·
+                 ⚠ Farklı Korunan: <strong>${uiState.lastFillResult.totalSkippedDiff ?? uiState.lastFillResult.skippedDiffCount ?? 0}</strong>${(uiState.lastFillResult.totalSkipped6000Plus || uiState.lastFillResult.skipped6000PlusCount || 0) > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastFillResult.totalSkipped6000Plus ?? uiState.lastFillResult.skipped6000PlusCount}</strong>` : ""} ·
+                 Uyuşmazlık: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
                  <div style="margin-top:4px;font-weight:800">Son kontrol sonrası e-Okul'daki <u>Kaydet</u> düğmesine manuel basın.</div>
                </div>`
             : `<div class="box ${uiState.lastFillResult.noScoresForClass ? "" : "err"}">${escapeHtml(uiState.lastFillResult.error || "İşlem tamamlanamadı.")}</div>`
           : ""
       }
+    `;
+
+    const oyssInfo = Core.detectOyssPageSkeleton
+      ? Core.detectOyssPageSkeleton(document)
+      : { isOyssPage: false, questionColumnCount: 0, questionHeaders: [], editableInputCount: 0, studentRowEstimate: 0 };
+
+    const oyssTabHtml = `
+      <div class="box ${oyssInfo.isOyssPage ? "ok" : ""}">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px">
+          <strong>📋 OYSS Not Aktar (Soru Bazlı Not Girişi)</strong>
+          <span class="badge b-sky">Hazırlık Aşaması</span>
+        </div>
+        <div style="font-size:11px;margin-top:4px;line-height:1.45">
+          <strong>Ortak Yazılı Sınav Sistemi (OYSS)</strong>, standart toplam puan girişinden farklı olarak her öğrencinin <strong>her bir sorudan aldığı puanın (S1, S2, S3, …)</strong> ayrı kutulara girildiği merkezi sınav sistemidir. Farklı branşların soru yapılarına göre ayrı veri sözleşmesiyle yapılandırılacaktır.
+        </div>
+      </div>
+      <div class="box">
+        <strong>🔍 Açık Sayfa OYSS Algılama Durumu:</strong>
+        <div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">
+          <span class="badge ${oyssInfo.isOyssPage ? "b-ok" : "b-soft"}">${oyssInfo.isOyssPage ? "✓ OYSS Sayfası Algılandı" : "ℹ Standart e-Okul Sayfası"}</span>
+          ${oyssInfo.questionColumnCount > 0 ? `<span class="badge b-sky">${oyssInfo.questionColumnCount} Soru Sütunu</span>` : ""}
+          ${oyssInfo.editableInputCount > 0 ? `<span class="badge b-ok">${oyssInfo.editableInputCount} Açık Giriş Kutusu</span>` : ""}
+        </div>
+        <div style="font-size:10.5px;color:#334155;margin-top:4px">
+          ${
+            oyssInfo.isOyssPage
+              ? `Tespit edilen soru başlıkları: ${escapeHtml((oyssInfo.questionHeaders || []).slice(0, 12).join(", ") || "İnceleniyor")}`
+              : "e-Okul içinde OYSS (Ortak Sınav / Soru Bazlı Not Girişi) ekranını açtığınızda bu sekme soru sütunlarını tanıyacak ve sonraki güncellemede soru bazlı aktarım aktif edilecektir."
+          }
+        </div>
+      </div>
+      <div class="box ok">
+        <strong>📌 Planlanan OYSS Akışı:</strong>
+        <ol class="guide-list">
+          <li>Hızlı Oku'dan öğrenci × soru bazlı (<code>S1..Sn</code>) puan matrisi aktarımı</li>
+          <li>Okul numarası öncelikli satır eşleştirmesi ve mevcut dolu soru kutularında <code>✓ Aynı</code> / <code>⚠ Farklı</code> koruması</li>
+          <li>Farklı branşlara ve merkezi sınav soru şablonlarına göre yalnızca önizleme + manuel onaylı aktarım</li>
+        </ol>
+      </div>
     `;
 
     const lastR = uiState.lastRosterResult;
@@ -1953,7 +2036,8 @@
       <div class="box ok">
         <strong>📘 Hızlı Kullanım Rehberi:</strong>
         <ol class="guide-list">
-          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya indirdiğiniz not dosyasını yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden görünür. Not girişi açıksa puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek ya da üstten toplu aktarın. Son olarak e-Okul'un kendi <strong>Kaydet</strong> düğmesine manuel basın.</li>
+          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya not dosyasını yükleyin. Farklı sınıflar aynı sütunda birleştirilir (önceki sınıflar silinmez). <em>Otomatik Önizleme</em> yalnızca satır altında gösterir, asla otomatik yazmaz: e-Okul'da zaten aynı not varsa <code>✓ Aynı</code>, farklı not varsa <code>⚠ Farklı</code> uyarısı gösterilir ve mevcut not korunur.</li>
+          <li><strong>📋 OYSS Not Aktar:</strong> Ortak Yazılı Sınav Sistemi için her sorunun puanının (<code>S1..Sn</code>) ayrı girileceği soru bazlı aktarım sekmesi (hazırlık aşamasında).</li>
           <li><strong>👥 Liste Çek:</strong> Tek sınıfta anlık çekim yapabilir veya <em>🤖 Tüm Sınıfları Otomatik Gez &amp; Çek</em> ile tüm şubelerinizin listesini ana branş üzerinden kendiliğinden gezdirip kayıpsız toplayabilirsiniz. Silme asla yapılmaz; <em>Hızlı Oku'ya Direkt Aktar</em> veya <em>Sınıf Listesini İndir</em> ile aktarın.</li>
           <li><strong>📊 Durum:</strong> e-Okul şablonuna uygun tabloda (<code>Sınıf · Liste · 1.Y · 2.Y · Etkinlik · Proje</code>) hangi sınıfların listesinin güncellendiğini ve hangi notların girildiğini tek bakışta takip edebilirsiniz.</li>
           <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci koruması, dolu kutu koruma ve isim doğrulamayı dilediğiniz zaman açıp kapatabilirsiniz.</li>
@@ -1992,6 +2076,7 @@
             ? ""
             : `<div class="tabs" role="tablist">
                  <button type="button" class="tab ${uiState.tab === "scores" ? "active" : ""}" data-tab="scores"><span>📝</span><span>Not Aktar</span></button>
+                 <button type="button" class="tab ${uiState.tab === "oyss" ? "active" : ""}" data-tab="oyss"><span>📋</span><span>OYSS Not Aktar</span></button>
                  <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster"><span>👥</span><span>Liste Çek</span></button>
                  <button type="button" class="tab ${uiState.tab === "progress" ? "active" : ""}" data-tab="progress"><span>📊</span><span>Durum</span></button>
                  <button type="button" class="tab ${uiState.tab === "settings" ? "active" : ""}" data-tab="settings"><span>⚙️</span><span>Ayarlar</span></button>
@@ -2008,7 +2093,7 @@
                    <span class="badge b-ok">${escapeHtml(RUNTIME_LABEL)}</span>
                  </div>
                  ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : uiState.noticeTone === "info" ? "" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
-                 ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "roster" ? rosterTabHtml : uiState.tab === "progress" ? progressTabHtml : settingsTabHtml}`
+                 ${uiState.tab === "scores" ? scoresTabHtml : uiState.tab === "oyss" ? oyssTabHtml : uiState.tab === "roster" ? rosterTabHtml : uiState.tab === "progress" ? progressTabHtml : settingsTabHtml}`
           }
         </div>
       </section>
@@ -2209,6 +2294,28 @@
       uiState.lastFillResult = null;
       uiState.lastPreviewResult = null;
       uiState.notice = "Satır altı önizlemeler ve vurgular temizlendi.";
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+    bind("ho-ask-clear-scores-btn", "click", () => {
+      uiState.confirmClearScores = true;
+      renderDock();
+    });
+    bind("ho-cancel-clear-scores-btn", "click", () => {
+      uiState.confirmClearScores = false;
+      renderDock();
+    });
+    bind("ho-confirm-clear-scores-btn", "click", async () => {
+      uiState.scorePacketsBySlot = {};
+      uiState.scorePacket = null;
+      uiState.selectedPreviewSlots = [];
+      uiState.lastPreviewResult = null;
+      uiState.lastFillResult = null;
+      uiState.confirmClearScores = false;
+      Core.clearInlinePreviewRows(document);
+      Core.clearPageHighlights(document);
+      await storageSet({ hoScorePacket: null, hoScorePacketsBySlot: {} });
+      uiState.notice = "Eklentideki yüklü not paketleri temizlendi.";
       uiState.noticeTone = "ok";
       renderDock();
     });

@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.6.1
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.7.0
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -14,7 +14,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.6.1";
+  const EXTENSION_VERSION = "1.7.0";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -1217,6 +1217,182 @@
     }
 
     return list[0];
+  }
+
+  function normalizeComparableScoreVal(raw) {
+    const clean = String(raw == null ? "" : raw)
+      .replace(/\s+/g, "")
+      .trim()
+      .toUpperCase();
+    if (!clean || clean === "-" || clean === "—") return "";
+    if (clean === "G" || clean === "K") return clean;
+    const num = Number(clean.replace(",", "."));
+    if (Number.isFinite(num) && num >= 0 && num <= 100) {
+      return String(Math.round(num));
+    }
+    return clean;
+  }
+
+  function resolvePacketRowTargetScoreVal(pktRow) {
+    if (!pktRow) return "";
+    const isAbs =
+      pktRow.status === "ABSENT_G" ||
+      String(pktRow.score || "").trim().toUpperCase() === "G";
+    if (isAbs) return "G";
+    return normalizeComparableScoreVal(pktRow.score);
+  }
+
+  /**
+   * e-Okul hücresinde halihazırda bulunan değer (açık <input> veya kapalı/salt-okunur <span>)
+   * ile Hızlı Oku paketindeki hedef notu karşılaştırır:
+   * - "empty"     : e-Okul'da henüz not yok (aktarıma/önizlemeye hazır)
+   * - "same"      : e-Okul'da zaten birebir AYNI not var (puan tekrarı yerine "✓ Aynı" yazılır, aktarım yapılmaz)
+   * - "different" : e-Okul'da FARKLI bir not var (mevcut veri korunur, uyarı ile puan gösterilir)
+   */
+  function compareExistingAndTargetScore(existingRaw, pktRow) {
+    const existingNorm = normalizeComparableScoreVal(existingRaw);
+    const targetNorm = resolvePacketRowTargetScoreVal(pktRow);
+    if (!existingNorm) {
+      return { state: "empty", existingNorm: "", targetNorm };
+    }
+    if (targetNorm && existingNorm === targetNorm) {
+      return { state: "same", existingNorm, targetNorm };
+    }
+    return { state: "different", existingNorm, targetNorm };
+  }
+
+  /**
+   * Aynı sınav sütununa (`yazili_1` vb.) farklı zamanlarda farklı sınıfların puan paketleri
+   * gönderildiğinde önceki sınıfların silinmesini engeller:
+   * - Yeni paketteki sınıfların satırlarını günceller, önceki paketteki diğer sınıfları korur.
+   */
+  function mergeScorePacketsByClass(existingPacket, incomingPacket) {
+    if (!incomingPacket || !Array.isArray(incomingPacket.rows)) return existingPacket || null;
+    if (!existingPacket || !Array.isArray(existingPacket.rows) || existingPacket.rows.length === 0) {
+      return incomingPacket;
+    }
+
+    const incomingSummary = summarizePacketClasses(incomingPacket, "");
+    const existingSummary = summarizePacketClasses(existingPacket, "");
+    if (!incomingSummary.hasClassLabels || !existingSummary.hasClassLabels) {
+      return incomingPacket;
+    }
+
+    const incomingClassKeys = new Set(
+      incomingSummary.entries.map((e) => e.canonicalKey).filter(Boolean)
+    );
+    const keptPrevRows = existingPacket.rows.filter((r) => {
+      const rawCls = String((r && r.className) || "").trim();
+      if (!rawCls) return false;
+      const cm = parseEokulClassLabel(rawCls);
+      const key = cm.canonicalKey || asciiFoldTr(rawCls);
+      return key && !incomingClassKeys.has(key);
+    });
+
+    if (keptPrevRows.length === 0) {
+      return incomingPacket;
+    }
+
+    const mergedRows = [...keptPrevRows, ...incomingPacket.rows].sort((a, b) => {
+      const ca = String((a && a.className) || "");
+      const cb = String((b && b.className) || "");
+      if (ca !== cb) return ca.localeCompare(cb, "tr", { numeric: true });
+      const na = Number(normalizeNo(a && a.schoolNumber));
+      const nb = Number(normalizeNo(b && b.schoolNumber));
+      if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+      return String((a && a.fullName) || "").localeCompare(String((b && b.fullName) || ""), "tr");
+    });
+
+    const mergedSummary = summarizePacketClasses({ rows: mergedRows }, "");
+    const clsPreview =
+      mergedSummary.classes.slice(0, 6).join(", ") +
+      (mergedSummary.classes.length > 6 ? ` (+${mergedSummary.classes.length - 6})` : "");
+
+    return Object.assign({}, incomingPacket, {
+      scopeLabel:
+        mergedSummary.classCount > 1
+          ? `Birleşik (${mergedSummary.classCount} Sınıf: ${clsPreview})`
+          : incomingPacket.scopeLabel || clsPreview,
+      studentCount: mergedRows.length,
+      rows: mergedRows,
+      mergedClassCount: mergedSummary.classCount,
+    });
+  }
+
+  /**
+   * e-Okul OYSS (Ortak Yazılı Sınav Sistemi — soru bazlı not girişi) sayfalarının
+   * DOM yapısını salt-okunur tespit eder (yaklaşan soru bazlı aktarım modülü için altyapı).
+   */
+  function detectOyssPageSkeleton(doc) {
+    if (!doc) {
+      return {
+        isOyssPage: false,
+        pageTitle: "",
+        urlHint: "",
+        questionColumnCount: 0,
+        questionHeaders: [],
+        editableInputCount: 0,
+        studentRowEstimate: 0,
+      };
+    }
+    const locHref =
+      (doc.location && doc.location.href) ||
+      (doc.defaultView && doc.defaultView.location && doc.defaultView.location.href) ||
+      "";
+    const title = String(doc.title || "").trim();
+    const bodyTextFold = asciiFoldTr(
+      (doc.body && doc.body.textContent ? String(doc.body.textContent).slice(0, 1200) : "") +
+        " " +
+        title +
+        " " +
+        locHref
+    );
+    const hasOyssKeyword =
+      bodyTextFold.includes("oyss") ||
+      bodyTextFold.includes("ortak yazili") ||
+      bodyTextFold.includes("ortak sinav") ||
+      bodyTextFold.includes("soru bazli") ||
+      bodyTextFold.includes("soru puani");
+
+    const questionHeaders = [];
+    let editableInputCount = 0;
+    let studentRowEstimate = 0;
+
+    try {
+      const tables = Array.from(doc.querySelectorAll("table") || []);
+      for (const tbl of tables) {
+        const rows = getDirectTableRows(tbl);
+        if (rows.length < 2) continue;
+        const hdrCells = getDirectRowCells(rows[0]);
+        const qCols = [];
+        hdrCells.forEach((cell) => {
+          const txt = String(cell.textContent || "").replace(/\s+/g, " ").trim();
+          if (/^(?:s\.?\s*\d{1,2}|soru\s*\d{1,2}|\d{1,2}\.?\s*soru)$/i.test(txt)) {
+            qCols.push(txt);
+          }
+        });
+        if (qCols.length >= 2) {
+          questionHeaders.push(...qCols);
+          studentRowEstimate = Math.max(studentRowEstimate, rows.length - 1);
+          const inputs = tbl.querySelectorAll
+            ? tbl.querySelectorAll('input[type="text"], input[type="number"], input:not([type])')
+            : [];
+          editableInputCount += Array.from(inputs || []).filter(
+            (inp) => !inp.disabled && !inp.readOnly && inp.type !== "hidden"
+          ).length;
+        }
+      }
+    } catch {}
+
+    return {
+      isOyssPage: Boolean(hasOyssKeyword || questionHeaders.length >= 3),
+      pageTitle: title,
+      urlHint: locHref,
+      questionColumnCount: questionHeaders.length,
+      questionHeaders: questionHeaders.slice(0, 30),
+      editableInputCount,
+      studentRowEstimate,
+    };
   }
 
   function isValidEnteredEokulScoreValue(rawVal) {
@@ -2799,6 +2975,8 @@
     let filledCount = 0;
     let absentCount = 0;
     let mismatchCount = 0;
+    let alreadySameCount = 0;
+    let skippedDiffCount = 0;
     let skippedFilledCount = 0;
     let skipped6000PlusCount = 0;
     let notFoundInPacketCount = 0;
@@ -2867,17 +3045,39 @@
         continue;
       }
 
-      const currentVal = String(inputEl.value || "").trim();
-      if (opts.skipAlreadyFilled && currentVal !== "") {
+      const currentVal = readCellTextOrInputValue(cells[slotState.colIdx]);
+      const cmpScore = compareExistingAndTargetScore(currentVal, pktRow);
+      if (cmpScore.state === "same") {
+        alreadySameCount++;
         skippedFilledCount++;
         markScoreInputEl(inputEl, "kept");
-        attachInlineRowBadge(cells[nameColIdx], "Mevcut Not Korundu", "#526071", "#ffffff");
+        attachInlineRowBadge(cells[nameColIdx], "✓ Aynı", "#047857", "#ffffff");
         details.push({
           schoolNumber: rowNo,
           pageName: rowName,
-          existingValue: currentVal,
-          outcome: "SKIPPED_FILLED",
-          message: `Kutuda zaten "${currentVal}" var — koruma açık olduğu için değiştirilmedi.`,
+          existingValue: cmpScore.existingNorm,
+          outcome: "ALREADY_SAME",
+          message: `Kutuda zaten aynı "${cmpScore.existingNorm}" notu mevcut — dokunulmadı.`,
+        });
+        continue;
+      }
+      if (opts.skipAlreadyFilled && cmpScore.state === "different") {
+        skippedDiffCount++;
+        skippedFilledCount++;
+        markScoreInputEl(inputEl, "kept");
+        attachInlineRowBadge(
+          cells[nameColIdx],
+          `⚠ Farklı (${cmpScore.existingNorm} ≠ ${cmpScore.targetNorm})`,
+          "#b45309",
+          "#ffffff"
+        );
+        details.push({
+          schoolNumber: rowNo,
+          pageName: rowName,
+          existingValue: cmpScore.existingNorm,
+          targetValue: cmpScore.targetNorm,
+          outcome: "SKIPPED_DIFF",
+          message: `Kutuda farklı bir not ("${cmpScore.existingNorm}") var (Hızlı Oku: "${cmpScore.targetNorm}") — mevcut veri korunduğu için değiştirilmedi.`,
         });
         continue;
       }
@@ -2977,6 +3177,8 @@
       filledCount,
       absentCount,
       mismatchCount,
+      alreadySameCount,
+      skippedDiffCount,
       skippedFilledCount,
       skipped6000PlusCount,
       missingNumberCount: idxInfo.missingNumberRows.length,
@@ -3120,7 +3322,7 @@
     const opts = Object.assign(
       {
         verifyName: true,
-        skipAlreadyFilled: false,
+        skipAlreadyFilled: true,
         allowAbsentG: true,
         exclude6000Plus: true,
       },
@@ -3170,13 +3372,23 @@
       };
     }
 
-    const curVal = String(inputEl.value || "").trim();
-    if (opts.skipAlreadyFilled && curVal !== "") {
+    const curVal = readCellTextOrInputValue(cells[slotState.colIdx]);
+    const cmpSingle = compareExistingAndTargetScore(curVal, pktRow);
+    if (cmpSingle.state === "same") {
       return {
         ok: true,
-        outcome: "SKIPPED_FILLED",
-        existingValue: curVal,
-        message: `Mevcut "${curVal}" notu korundu.`,
+        outcome: "ALREADY_SAME",
+        existingValue: cmpSingle.existingNorm,
+        message: `e-Okul kutusunda zaten aynı "${cmpSingle.existingNorm}" notu kayıtlı — dokunulmadı.`,
+      };
+    }
+    if (opts.skipAlreadyFilled && cmpSingle.state === "different") {
+      return {
+        ok: false,
+        outcome: "SKIPPED_DIFF",
+        existingValue: cmpSingle.existingNorm,
+        targetValue: cmpSingle.targetNorm,
+        error: `e-Okul'da farklı not ("${cmpSingle.existingNorm}") mevcut (Hızlı Oku: "${cmpSingle.targetNorm}") — mevcut veri koruması açık olduğu için üzerine yazılmadı.`,
       };
     }
 
@@ -3281,6 +3493,11 @@
 
     const activeCanon = info.classMeta.canonicalKey;
     const activeLabel = info.classMeta.shortClassName || info.classMeta.rawLabel || "";
+    const allValidLoadedSlots = availableSlotKeys.filter((k) => {
+      const st = info.slotStates[k];
+      return st && st.colIdx !== null;
+    });
+
     const indexBySlot = {};
     for (const slotKey of validSlots) {
       indexBySlot[slotKey] = buildPacketIndexForActiveClass(
@@ -3290,9 +3507,33 @@
       );
     }
 
-    const allSlotsClassMismatched =
+    // Seçili sütun(lar)da bu sınıf yoksa ancak yüklü başka bir sütunda bu sınıfın notları varsa otomatik onu dahil et
+    let effectiveValidSlots = validSlots;
+    if (
       validSlots.length > 0 &&
-      validSlots.every((k) => Boolean(indexBySlot[k] && indexBySlot[k].classMismatch));
+      validSlots.every((k) => Boolean(indexBySlot[k] && indexBySlot[k].classMismatch))
+    ) {
+      const matchingOtherSlots = [];
+      for (const sk of allValidLoadedSlots) {
+        if (indexBySlot[sk]) continue;
+        const idxOther = buildPacketIndexForActiveClass(
+          packetsBySlot[sk],
+          activeCanon,
+          opts.filterByActiveClass
+        );
+        if (!idxOther.classMismatch && idxOther.byNo.size > 0) {
+          indexBySlot[sk] = idxOther;
+          matchingOtherSlots.push(sk);
+        }
+      }
+      if (matchingOtherSlots.length > 0) {
+        effectiveValidSlots = matchingOtherSlots;
+      }
+    }
+
+    const allSlotsClassMismatched =
+      effectiveValidSlots.length > 0 &&
+      effectiveValidSlots.every((k) => Boolean(indexBySlot[k] && indexBySlot[k].classMismatch));
 
     const table = findGradeTable(doc);
 
@@ -3306,7 +3547,7 @@
         const rNo = normalizeNo(readCleanCellText(c[nIdx]));
         const rNm = readCleanCellText(c[nmIdx]);
         if (!rNo || !rNm) continue;
-        for (const sk of validSlots) {
+        for (const sk of effectiveValidSlots) {
           if (indexBySlot[sk].byNo.has(rNo)) return true;
         }
       }
@@ -3316,7 +3557,7 @@
     // Açık sınıf için eklentide yüklü not yoksa boş alt satırlar basmak yerine sade ve anlaşılır bir bilgilendirme göster (yönlendirme yapma)
     if (allSlotsClassMismatched || !hasAnyMatchedStudentOnPage) {
       const allPacketClasses = Array.from(
-        new Set(validSlots.flatMap((k) => indexBySlot[k].packetClasses || []))
+        new Set(effectiveValidSlots.flatMap((k) => indexBySlot[k].packetClasses || []))
       );
       const clsPreview =
         allPacketClasses.slice(0, 8).join(", ") +
@@ -3366,11 +3607,14 @@
         packetClasses: allPacketClasses,
         insertedRows: 0,
         matchedStudents: 0,
+        readyToTransferStudents: 0,
+        sameScoreStudents: 0,
+        diffScoreStudents: 0,
         absentStudents: 0,
         mismatchStudents: 0,
         unmatchedStudents: info.studentRowCount,
-        selectedSlots: validSlots,
-        selectedSlotLabels: validSlots.map((k) => resolveSlotDef(k).label),
+        selectedSlots: effectiveValidSlots,
+        selectedSlotLabels: effectiveValidSlots.map((k) => resolveSlotDef(k).label),
         isReadOnlyMode: true,
         error: infoMsg,
       };
@@ -3382,19 +3626,22 @@
     const { noColIdx, nameColIdx } = info.headerInfo;
 
     const colIdxToSlotKey = new Map();
-    for (const slotKey of validSlots) {
+    for (const slotKey of effectiveValidSlots) {
       const colIdx = info.slotStates[slotKey].colIdx;
       colIdxToSlotKey.set(colIdx, slotKey);
     }
 
     let insertedRows = 0;
     let matchedStudents = 0;
+    let readyToTransferStudents = 0;
+    let sameScoreStudents = 0;
+    let diffScoreStudents = 0;
     let absentStudents = 0;
     let mismatchStudents = 0;
     let skipped6000PlusStudents = 0;
     let unmatchedStudents = 0;
     const missingNumberRowsAll = [];
-    for (const slotKey of validSlots) {
+    for (const slotKey of effectiveValidSlots) {
       const missingForSlot = (indexBySlot[slotKey] && indexBySlot[slotKey].missingNumberRows) || [];
       for (const mr of missingForSlot) {
         missingNumberRowsAll.push(Object.assign({ slotKey }, mr));
@@ -3404,7 +3651,7 @@
     let editableSlotCount = 0;
     let lockedNoticeSlotCount = 0;
 
-    for (const slotKey of validSlots) {
+    for (const slotKey of effectiveValidSlots) {
       if ((info.slotStates[slotKey] && info.slotStates[slotKey].editableCount) > 0) {
         editableSlotCount++;
       }
@@ -3436,11 +3683,15 @@
       let rowHasAnyMatch = false;
       let rowHasMismatch = false;
       let rowHasAbsent = false;
+      let rowHasDiff = false;
+      let rowHasReady = false;
+      let rowSameCount = 0;
       const sourceHints = [];
+      const diffHints = [];
       const rowSlotMatches = [];
 
       if (!isExcluded6000Row) {
-        for (const slotKey of validSlots) {
+        for (const slotKey of effectiveValidSlots) {
           const pktRow = indexBySlot[slotKey].byNo.get(rowNo) || null;
           if (!pktRow) continue;
           const nameEval = opts.verifyName
@@ -3451,23 +3702,48 @@
             rowSlotMatches.push({ slotKey, pktRow, mismatch: true, nameEval });
           } else {
             rowHasAnyMatch = true;
+            const slotColIdx = info.slotStates[slotKey].colIdx;
+            const existingRaw = readCellTextOrInputValue(cells[slotColIdx]);
+            const scoreCmp = compareExistingAndTargetScore(existingRaw, pktRow);
             const isAbs =
               pktRow.status === "ABSENT_G" || String(pktRow.score || "").toUpperCase() === "G";
-            if (isAbs) rowHasAbsent = true;
+            if (isAbs && scoreCmp.state === "empty") rowHasAbsent = true;
+            if (scoreCmp.state === "same") {
+              rowSameCount++;
+            } else if (scoreCmp.state === "different") {
+              rowHasDiff = true;
+              const slotDef = resolveSlotDef(slotKey);
+              diffHints.push(
+                `${effectiveValidSlots.length > 1 ? `${slotDef.label}: ` : ""}e-Okul ${scoreCmp.existingNorm} ≠ Hızlı Oku ${scoreCmp.targetNorm}`
+              );
+            } else {
+              rowHasReady = true;
+            }
             if (pktRow.sourceNote) {
               const slotDef = resolveSlotDef(slotKey);
               sourceHints.push(
-                validSlots.length > 1
+                effectiveValidSlots.length > 1
                   ? `${slotDef.label}: ${pktRow.sourceNote}`
                   : pktRow.sourceNote
               );
             } else if (typeof pktRow.rawScore === "number" && pktRow.bonusDelta > 0) {
               sourceHints.push(`Ham ${pktRow.rawScore} (+${pktRow.bonusDelta} Ek)`);
             }
-            rowSlotMatches.push({ slotKey, pktRow, mismatch: false, isAbsentG: isAbs, nameEval });
+            rowSlotMatches.push({
+              slotKey,
+              pktRow,
+              mismatch: false,
+              isAbsentG: isAbs,
+              nameEval,
+              scoreCmp,
+            });
           }
         }
       }
+
+      const rowAllSame = Boolean(
+        rowHasAnyMatch && !rowHasMismatch && !rowHasDiff && !rowHasReady && rowSameCount > 0
+      );
 
       if (isExcluded6000Row) {
         skipped6000PlusStudents++;
@@ -3475,6 +3751,9 @@
         mismatchStudents++;
       } else if (rowHasAnyMatch) {
         matchedStudents++;
+        if (rowHasDiff) diffScoreStudents++;
+        else if (rowAllSame) sameScoreStudents++;
+        else readyToTransferStudents++;
         if (rowHasAbsent) absentStudents++;
       } else {
         unmatchedStudents++;
@@ -3527,6 +3806,26 @@
               misHint.style.cssText = "font-size:10.5px;font-weight:700;color:#b91c1c;";
               td.appendChild(misHint);
             }
+          } else if (rowHasDiff) {
+            const diffTag = doc.createElement("span");
+            diffTag.textContent = "⚠ Farklı Not";
+            diffTag.style.cssText =
+              "display:inline-block;padding:1px 6px;border-radius:4px;background:#b45309;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
+            td.appendChild(diffTag);
+            const diffDetail = doc.createElement("span");
+            diffDetail.textContent = `${diffHints.join(" · ")} (Mevcut not korundu)`;
+            diffDetail.style.cssText = "font-size:10.5px;font-weight:700;color:#78350f;";
+            td.appendChild(diffDetail);
+          } else if (rowAllSame) {
+            const sameTag = doc.createElement("span");
+            sameTag.textContent = "✓ Aynı";
+            sameTag.style.cssText =
+              "display:inline-block;padding:1px 6px;border-radius:4px;background:#047857;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
+            td.appendChild(sameTag);
+            const sameDetail = doc.createElement("span");
+            sameDetail.textContent = "e-Okul'daki not ile birebir aynı (aktarım gerekmez)";
+            sameDetail.style.cssText = "font-size:10.5px;font-weight:700;color:#065f46;";
+            td.appendChild(sameDetail);
           } else if (rowHasAnyMatch) {
             const okTag = doc.createElement("span");
             okTag.textContent = "✓ Eşleşti";
@@ -3538,7 +3837,7 @@
             detail.textContent =
               uniqueHints.length > 0
                 ? uniqueHints.join(" · ")
-                : validSlots.map((k) => resolveSlotDef(k).label).join(", ");
+                : effectiveValidSlots.map((k) => resolveSlotDef(k).label).join(", ");
             detail.style.cssText = "font-size:10.5px;font-weight:700;color:#1e293b;";
             td.appendChild(detail);
           } else {
@@ -3587,6 +3886,7 @@
                 : "";
 
             const hasEditableInput = Boolean(findCellScoreInput(cells[c]));
+            const cmp = match.scoreCmp || { state: "empty", existingNorm: "", targetNorm: valText };
 
             if (valText === "—") {
               const emptyPill = doc.createElement("span");
@@ -3594,13 +3894,60 @@
               emptyPill.style.cssText =
                 "display:inline-block;padding:1px 6px;border-radius:5px;background:#e2e8f0;color:#334155;font-size:11px;font-weight:800;";
               td.appendChild(emptyPill);
+            } else if (cmp.state === "same") {
+              // e-Okul'da zaten aynı puan kayıtlı -> puan yerine sadece "✓ Aynı" göster, aktarım yapma!
+              const samePill = doc.createElement("span");
+              samePill.textContent = "✓ Aynı";
+              samePill.setAttribute("data-ho-score-state", "same");
+              samePill.title = `${slotDef.label}: e-Okul'da zaten "${cmp.existingNorm}" kayıtlı — Hızlı Oku notuyla birebir aynı, aktarım gerekmez.`;
+              samePill.style.cssText =
+                "display:inline-block;padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;";
+              td.appendChild(samePill);
+            } else if (cmp.state === "different") {
+              // e-Okul'da farklı not var -> varsayılan olarak üzerine yazmayı engelle, farkı ve puanı açıkça belirt!
+              if (hasEditableInput && opts.skipAlreadyFilled === false) {
+                const diffBtn = doc.createElement("button");
+                diffBtn.type = "button";
+                diffBtn.textContent = `⚠ ${valText} ↑`;
+                diffBtn.setAttribute("data-ho-transfer-one", slotKey);
+                diffBtn.setAttribute("data-ho-score-val", valText);
+                diffBtn.setAttribute("data-ho-score-state", "different");
+                diffBtn.title = `Farklı Not: e-Okul'da "${cmp.existingNorm}", Hızlı Oku'da "${valText}" var. Tıklayarak üzerine yazabilirsiniz (Dolu kutu koruma kapalı).`;
+                diffBtn.style.cssText =
+                  "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:52px;padding:2px 7px;border-radius:5px;border:1px solid #92400e;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:11.5px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;";
+                diffBtn.addEventListener("click", () => {
+                  const res = transferSingleCellScore(doc, studentTr, slotKey, match.pktRow, {
+                    verifyName: opts.verifyName,
+                    skipAlreadyFilled: false,
+                    allowAbsentG: opts.allowAbsentG,
+                    exclude6000Plus: opts.exclude6000Plus,
+                  });
+                  if (res.ok) {
+                    diffBtn.textContent = `${valText} ✓`;
+                    diffBtn.setAttribute("data-ho-transferred", "1");
+                    diffBtn.style.background = "#0369a1";
+                    diffBtn.style.borderColor = "#075985";
+                  }
+                  if (typeof opts.onTransferEvent === "function") opts.onTransferEvent(res);
+                });
+                td.appendChild(diffBtn);
+              } else {
+                const diffPill = doc.createElement("span");
+                diffPill.textContent = `⚠ Farklı: ${valText}`;
+                diffPill.setAttribute("data-ho-score-state", "different");
+                diffPill.title = `${slotDef.label}: e-Okul'da "${cmp.existingNorm}" kayıtlı, Hızlı Oku'da "${valText}" görünüyor. Mevcut veri korunduğu için aktarım yapılmaz.`;
+                diffPill.style.cssText =
+                  "display:inline-block;padding:2px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:11px;font-weight:900;white-space:nowrap;";
+                td.appendChild(diffPill);
+              }
             } else if (hasEditableInput) {
-              // Birleşik tek tıklanabilir puan + ok düğmesi (ör. "75 ↑" -> tıklandığında "75 ✓")
+              // e-Okul hücresi BOŞ ve veri girişi AÇIK -> yalnızca kullanıcı tıklarsa aktarılır!
               const mergedBtn = doc.createElement("button");
               mergedBtn.type = "button";
               mergedBtn.textContent = `${valText} ↑`;
               mergedBtn.setAttribute("data-ho-transfer-one", slotKey);
               mergedBtn.setAttribute("data-ho-score-val", valText);
+              mergedBtn.setAttribute("data-ho-score-state", "empty");
               mergedBtn.title = `Tıklayın: ${slotDef.label} kutusuna ${valText} aktar${scoreMetaHint}`;
               mergedBtn.style.cssText = match.isAbsentG
                 ? "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:2px 7px;border-radius:5px;border:1px solid #92400e;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;"
@@ -3608,29 +3955,31 @@
               mergedBtn.addEventListener("click", () => {
                 const res = transferSingleCellScore(doc, studentTr, slotKey, match.pktRow, {
                   verifyName: opts.verifyName,
-                  skipAlreadyFilled: false,
+                  skipAlreadyFilled: opts.skipAlreadyFilled,
                   allowAbsentG: opts.allowAbsentG,
                   exclude6000Plus: opts.exclude6000Plus,
                 });
                 if (res.ok) {
-                  mergedBtn.textContent = `${valText} ✓`;
+                  mergedBtn.textContent = res.outcome === "ALREADY_SAME" ? "✓ Aynı" : `${valText} ✓`;
                   mergedBtn.setAttribute("data-ho-transferred", "1");
                   mergedBtn.style.background = match.isAbsentG ? "#9a3412" : "#0369a1";
                   mergedBtn.style.borderColor = match.isAbsentG ? "#7c2d12" : "#075985";
-                  mergedBtn.title = `${valText} değeri e-Okul kutusuna aktarıldı (tekrar tıklayarak yeniden yazabilirsiniz).`;
+                  mergedBtn.title = `${valText} değeri e-Okul kutusuna aktarıldı.`;
                 } else {
                   mergedBtn.textContent = `${valText} ⚠`;
                   mergedBtn.style.background = "#b45309";
                   mergedBtn.style.borderColor = "#92400e";
+                  if (res.error) mergedBtn.title = res.error;
                 }
                 if (typeof opts.onTransferEvent === "function") opts.onTransferEvent(res);
               });
               td.appendChild(mergedBtn);
             } else {
-              // Veri girişi pasifken tek satırlık sade puan rozeti
+              // Veri girişi pasifken (kapalıyken) sade salt-okunur puan önizleme rozeti
               const scorePill = doc.createElement("span");
               scorePill.textContent = valText;
-              scorePill.title = `${slotDef.label} · Hızlı Oku Puanı: ${valText}${scoreMetaHint} (e-Okul veri girişi şu an pasif / salt-okunur)`;
+              scorePill.setAttribute("data-ho-score-state", "empty_readonly");
+              scorePill.title = `${slotDef.label} · Hızlı Oku Puanı: ${valText}${scoreMetaHint} (e-Okul veri girişi şu an kapalı / sadece önizleme)`;
               scorePill.style.cssText = match.isAbsentG
                 ? "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;"
                 : "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;";
@@ -3639,17 +3988,18 @@
           }
         } else if (
           c === totalCols - 1 &&
-          validSlots.length > 1 &&
+          effectiveValidSlots.length > 1 &&
           !isReadOnlyMode &&
           !isExcluded6000Row &&
           rowHasAnyMatch &&
-          !rowHasMismatch
+          !rowHasMismatch &&
+          rowHasReady
         ) {
           td.style.textAlign = "center";
           const rowAllBtn = doc.createElement("button");
           rowAllBtn.type = "button";
           rowAllBtn.textContent = "↑ Tümü";
-          rowAllBtn.title = "Bu öğrencinin gösterilen tüm notlarını tek seferde aktar";
+          rowAllBtn.title = "Bu öğrencinin yalnızca boş olan not alanlarını tek seferde aktar";
           rowAllBtn.style.cssText =
             "border:1px solid #065f46;background:#047857;color:#ffffff;border-radius:4px;padding:2px 6px;font-size:9.5px;font-weight:800;cursor:pointer;white-space:nowrap;";
           rowAllBtn.addEventListener("click", () => {
@@ -3658,11 +4008,11 @@
               if (m.mismatch) continue;
               const r = transferSingleCellScore(doc, studentTr, m.slotKey, m.pktRow, {
                 verifyName: opts.verifyName,
-                skipAlreadyFilled: false,
+                skipAlreadyFilled: opts.skipAlreadyFilled,
                 allowAbsentG: opts.allowAbsentG,
                 exclude6000Plus: opts.exclude6000Plus,
               });
-              if (r.ok) {
+              if (r.ok && (r.outcome === "FILLED" || r.outcome === "ABSENT_G")) {
                 okCnt++;
                 syncInlineSubrowPillState(
                   doc,
@@ -3689,17 +4039,27 @@
     }
 
     if (opts.showTopBanner && table.parentNode) {
-      const slotNames = validSlots.map((k) => resolveSlotDef(k).label).join(", ");
+      const slotNames = effectiveValidSlots.map((k) => resolveSlotDef(k).label).join(", ");
       const banner = doc.createElement("div");
       banner.id = "ho-inline-preview-banner";
       banner.style.cssText =
         "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin:6px 0;border-radius:8px;border:2px solid #0369a1;background:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;";
 
+      const allAlreadySame = Boolean(
+        matchedStudents > 0 && readyToTransferStudents === 0 && diffScoreStudents === 0 && sameScoreStudents > 0
+      );
+
       const leftDiv = doc.createElement("div");
       leftDiv.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
       leftDiv.innerHTML = `<span style="padding:2px 7px;border-radius:5px;background:#0369a1;color:#ffffff;font-weight:800;font-size:11px">⚡ Hızlı Oku Not Önizleme</span>
         <strong style="color:#0f172a">${slotNames}</strong>
-        <span style="padding:2px 6px;border-radius:5px;background:#dcfce7;color:#065f46;border:1px solid #86efac;font-weight:800;font-size:11px">Not Hazır: ${matchedStudents}</span>
+        ${
+          allAlreadySame
+            ? `<span style="padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-weight:800;font-size:11px">✓ Tüm Notlar Zaten Aynı (${sameScoreStudents})</span>`
+            : `<span style="padding:2px 6px;border-radius:5px;background:#dcfce7;color:#065f46;border:1px solid #86efac;font-weight:800;font-size:11px">Aktarıma Hazır: ${readyToTransferStudents}</span>`
+        }
+        ${!allAlreadySame && sameScoreStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#047857;color:#ffffff;font-weight:800;font-size:11px">✓ Aynı (Girilmiş): ${sameScoreStudents}</span>` : ""}
+        ${diffScoreStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#b45309;color:#ffffff;font-weight:800;font-size:11px">⚠ Farklı Not (Korundu): ${diffScoreStudents}</span>` : ""}
         ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;font-size:11px">Girmedi (G): ${absentStudents}</span>` : ""}
         ${skipped6000PlusStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#526071;color:#ffffff;font-weight:800;font-size:11px">6000+ Muaf: ${skipped6000PlusStudents}</span>` : ""}
         ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">İsim Uyuşmazlığı: ${mismatchStudents}</span>` : ""}
@@ -3707,10 +4067,12 @@
         ${unmatchedStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#1e293b;font-weight:700;font-size:11px">Notu Yok: ${unmatchedStudents}</span>` : ""}
         <span style="padding:2px 6px;border-radius:5px;background:${isReadOnlyMode || hasEokulLockNotice ? "#fffbeb" : "#ecfdf5"};color:${isReadOnlyMode || hasEokulLockNotice ? "#92400e" : "#065f46"};border:1px solid ${isReadOnlyMode || hasEokulLockNotice ? "#f59e0b" : "#34d399"};font-weight:800;font-size:11px">${
           isReadOnlyMode
-            ? "🔒 Not Girişi Kapalı (Sadece Önizleme)"
+            ? "🔒 Not Girişi Kapalı (Yalnızca Önizleme — Aktarım Yapılmaz)"
             : hasEokulLockNotice
-              ? "⚠️ e-Okul Giriş Süresi Dolmuş (Sadece Önizleme Önerilir)"
-              : "🔓 Not Girişi Açık — Puan Kutusuna (↑) Basarak Tek Tek veya Toplu Aktarın"
+              ? "⚠️ e-Okul Giriş Süresi Dolmuş (Yalnızca Önizleme)"
+              : allAlreadySame
+                ? "✓ Mevcut Notlar Birebir Aynı — Aktarım Gerekmez"
+                : "👁 Yalnızca Önizleme — Kutulara Otomatik Yazılmaz, Yalnızca Tıkladığınızda Aktarılır"
         }</span>`;
 
       const rightDiv = doc.createElement("div");
@@ -3743,18 +4105,18 @@
       });
       rightDiv.appendChild(label6000);
 
-      if (!isReadOnlyMode) {
+      if (!isReadOnlyMode && readyToTransferStudents > 0) {
         const allBtn = doc.createElement("button");
         allBtn.type = "button";
         allBtn.id = "ho-banner-transfer-all";
         allBtn.textContent =
-          validSlots.length > 1
-            ? `⬆ Tümünü Birlikte Aktar (${validSlots.length} Sütun)`
-            : `⬆ ${slotNames} Toplu Aktar`;
+          effectiveValidSlots.length > 1
+            ? `⬆ Boş Kutulara Aktar (${effectiveValidSlots.length} Sütun)`
+            : `⬆ ${slotNames} Boş Kutulara Aktar (${readyToTransferStudents})`;
         allBtn.style.cssText =
           "padding:5px 10px;border-radius:6px;border:1px solid #065f46;background:#047857;color:#ffffff;font-size:11.5px;font-weight:800;cursor:pointer;";
         allBtn.addEventListener("click", () => {
-          const batchRes = fillMultipleSlotsIntoPage(doc, packetsBySlot, validSlots, {
+          const batchRes = fillMultipleSlotsIntoPage(doc, packetsBySlot, effectiveValidSlots, {
             verifyName: opts.verifyName,
             skipAlreadyFilled: opts.skipAlreadyFilled,
             allowAbsentG: opts.allowAbsentG,
@@ -3787,6 +4149,9 @@
       ok: true,
       insertedRows,
       matchedStudents,
+      readyToTransferStudents,
+      sameScoreStudents,
+      diffScoreStudents,
       absentStudents,
       mismatchStudents,
       skipped6000PlusStudents,
@@ -3794,8 +4159,8 @@
       missingNumberRows: missingNumberRowsAll,
       unmatchedStudents,
       exclude6000Plus: opts.exclude6000Plus !== false,
-      selectedSlots: validSlots,
-      selectedSlotLabels: validSlots.map((k) => resolveSlotDef(k).label),
+      selectedSlots: effectiveValidSlots,
+      selectedSlotLabels: effectiveValidSlots.map((k) => resolveSlotDef(k).label),
       isReadOnlyMode,
       activeClassLabel: info.classMeta.shortClassName || info.classMeta.rawLabel || "",
     };
@@ -3816,6 +4181,8 @@
     let totalFilled = 0;
     let totalAbsent = 0;
     let totalMismatch = 0;
+    let totalAlreadySame = 0;
+    let totalSkippedDiff = 0;
     let totalSkippedFilled = 0;
     let totalSkipped6000Plus = 0;
 
@@ -3834,6 +4201,8 @@
         totalFilled += res.filledCount || 0;
         totalAbsent += res.absentCount || 0;
         totalMismatch += res.mismatchCount || 0;
+        totalAlreadySame += res.alreadySameCount || 0;
+        totalSkippedDiff += res.skippedDiffCount || 0;
         totalSkippedFilled += res.skippedFilledCount || 0;
         totalSkipped6000Plus = Math.max(totalSkipped6000Plus, res.skipped6000PlusCount || 0);
       } else if (res.needsCheckboxActivation) {
@@ -3853,6 +4222,8 @@
       totalFilled,
       totalAbsent,
       totalMismatch,
+      totalAlreadySame,
+      totalSkippedDiff,
       totalSkippedFilled,
       totalSkipped6000Plus,
       error:
@@ -3894,6 +4265,10 @@
     getRealClassOptions,
     getRealLessonOptions,
     pickMainLessonOption,
+    normalizeComparableScoreVal,
+    compareExistingAndTargetScore,
+    mergeScorePacketsByClass,
+    detectOyssPageSkeleton,
     isValidEnteredEokulScoreValue,
     summarizeSlotProgressFromStudents,
     inspectClassGradeProgressFromPage,

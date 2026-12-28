@@ -17,7 +17,7 @@
 
   const state = {
     activeTab: null,
-    currentPane: "scores", // "scores" | "roster" | "progress" | "settings"
+    currentPane: "scores", // "scores" | "oyss" | "roster" | "progress" | "settings"
     helpOpen: false,
     settings: Core ? Core.normalizeUserSettings() : {
       autoPullRoster: true,
@@ -28,6 +28,7 @@
       allowAbsentG: true,
     },
     eokulInfo: null,
+    oyssInfo: null,
     rosterComparison: null,
     lastRosterResult: null,
     scorePacket: null,
@@ -54,13 +55,16 @@
       preferredSlot || parsed.packet.targetSlot || $("sel-slot").value || "yazili_1"
     ).key;
     const normalized = Object.assign({}, parsed.packet, { targetSlot: sk });
-    state.scorePacketsBySlot[sk] = normalized;
-    state.scorePacket = normalized;
+    const merged = Core.mergeScorePacketsByClass
+      ? Core.mergeScorePacketsByClass(state.scorePacketsBySlot[sk], normalized)
+      : normalized;
+    state.scorePacketsBySlot[sk] = merged;
+    state.scorePacket = merged;
     $("sel-slot").value = sk;
     if (!state.selectedSlots.includes(sk)) {
       state.selectedSlots = [...state.selectedSlots, sk];
     }
-    return parsed;
+    return Object.assign({}, parsed, { packet: merged });
   }
 
   function callApi(fn, ctx, ...args) {
@@ -198,7 +202,7 @@
     if (nav) nav.classList.toggle("hidden", state.helpOpen);
     if (helpBtn) helpBtn.classList.toggle("active", state.helpOpen);
 
-    ["scores", "roster", "progress", "settings"].forEach((p) => {
+    ["scores", "oyss", "roster", "progress", "settings"].forEach((p) => {
       const el = $(`pane-${p}`);
       if (el) el.classList.toggle("hidden", state.helpOpen || state.currentPane !== p);
     });
@@ -339,6 +343,12 @@
 
     const badge = $("tab-badge");
     const info = state.eokulInfo;
+    const oyssBox = $("oyss-detect-box");
+    if (oyssBox) {
+      const oi = state.oyssInfo || { isOyssPage: false, questionColumnCount: 0, questionHeaders: [], editableInputCount: 0 };
+      oyssBox.className = `box ${oi.isOyssPage ? "ok" : ""}`;
+      oyssBox.innerHTML = `<strong>🔍 Açık Sayfa OYSS Algılama Durumu:</strong><div class="chips" style="margin-top:4px"><span class="chip" style="background:${oi.isOyssPage ? "#047857" : "#e2e8f0"};color:${oi.isOyssPage ? "#ffffff" : "#0f172a"}">${oi.isOyssPage ? "✓ OYSS Sayfası Algılandı" : "ℹ Standart e-Okul / Bekleniyor"}</span>${oi.questionColumnCount > 0 ? `<span class="chip" style="background:#0369a1;color:#ffffff">${oi.questionColumnCount} Soru Sütunu</span>` : ""}${oi.editableInputCount > 0 ? `<span class="chip" style="background:#047857;color:#ffffff">${oi.editableInputCount} Açık Giriş</span>` : ""}</div><div style="font-size:10.5px;color:#334155;margin-top:4px">${oi.isOyssPage ? `Soru başlıkları: ${escapeHtml((oi.questionHeaders || []).slice(0, 10).join(", ") || "Algılandı")}` : "e-Okul OYSS (Ortak Yazılı / Soru Bazlı Not Girişi) ekranını açtığınızda burada algılanacaktır."}</div>`;
+    }
     if (info && info.isEokulLike) {
       badge.textContent = `${info.classMeta.shortClassName || "e-Okul"} (${info.studentRowCount})`;
     } else {
@@ -354,10 +364,18 @@
     if (loadedKeys.length > 0) {
       const activePkt = state.scorePacketsBySlot[$("sel-slot").value] || state.scorePacket;
       const compat = activePkt && activePkt._contractCheck ? activePkt._contractCheck : null;
-      const clsSummary =
-        activePkt && Core && Core.summarizePacketClasses && info && info.classMeta
-          ? Core.summarizePacketClasses(activePkt, info.classMeta.canonicalKey)
-          : null;
+      const clsSummary = (() => {
+        if (!Core || !Core.summarizePacketClasses || !info || !info.classMeta) return null;
+        const combinedRows = [];
+        for (const sk of loadedKeys) {
+          const p = state.scorePacketsBySlot[sk];
+          if (p && Array.isArray(p.rows)) combinedRows.push(...p.rows);
+        }
+        return Core.summarizePacketClasses(
+          { rows: combinedRows },
+          info.classMeta.canonicalKey
+        );
+      })();
       const clsMismatch = Boolean(clsSummary && clsSummary.classMismatch);
       const clsListShort =
         clsSummary && clsSummary.classes.length > 0
@@ -745,6 +763,7 @@
         type: "EOKUL_INSPECT_PAGE",
       });
       state.eokulInfo = res && res.ok ? res.info : null;
+      state.oyssInfo = res && res.ok ? res.oyssInfo || null : null;
       state.rosterComparison = res && res.ok ? res.rosterComparison || null : null;
       state.lastRosterResult = res && res.ok ? res.lastRosterResult || null : null;
       if (res && res.ok && res.settings && Core) {
@@ -945,11 +964,11 @@
       outBox.textContent = (res && res.error) || "Satır altı önizleme oluşturulamadı.";
       return;
     }
-    outBox.className = "box ok";
-    outBox.innerHTML = `<strong>Satır Altı Önizleme Gösterildi ✓ (${escapeHtml((res.selectedSlotLabels || []).join(", "))}):</strong> Not Hazır: <strong>${res.matchedStudents}</strong> · G: <strong>${res.absentStudents}</strong>${res.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${res.skipped6000PlusStudents}</strong>` : ""} · İsim Uyuşmazlığı: <strong>${res.mismatchStudents}</strong><br/>${
+    outBox.className = `box ${res.diffScoreStudents > 0 ? "warn" : "ok"}`;
+    outBox.innerHTML = `<strong>Satır Altı Önizleme Gösterildi ✓ (${escapeHtml((res.selectedSlotLabels || []).join(", "))}):</strong> Aktarıma Hazır: <strong>${res.readyToTransferStudents ?? res.matchedStudents}</strong>${res.sameScoreStudents > 0 ? ` · ✓ Aynı: <strong>${res.sameScoreStudents}</strong>` : ""}${res.diffScoreStudents > 0 ? ` · ⚠ Farklı (Korundu): <strong>${res.diffScoreStudents}</strong>` : ""} · G: <strong>${res.absentStudents}</strong>${res.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${res.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${res.mismatchStudents}</strong><br/>${
       res.isReadOnlyMode
-        ? "<em>Not girişi kapalı olduğu için yalnızca önizleme satırları eklendi.</em>"
-        : "<em>Her satırdaki puan kutusuna (ör. 75 ↑) tıklayarak tek tek veya buradan toplu aktarabilirsiniz.</em>"
+        ? "<em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi (mevcut notlarla kıyaslandı).</em>"
+        : "<em>Otomatik aktarım yapılmaz — yalnızca boş kutulardaki puan düğmesine (ör. 75 ↑) tıkladığınızda aktarılır.</em>"
     }`;
   });
 
@@ -978,8 +997,8 @@
       if (res && res.needsCheckboxActivation) renderUI();
       return;
     }
-    outBox.className = `box ${res.totalMismatch > 0 ? "err" : "ok"}`;
-    outBox.innerHTML = `<strong>Aktarım Tamamlandı:</strong> Doldurulan: <strong>${res.totalFilled}</strong> · G: <strong>${res.totalAbsent}</strong> · Dolu Korunan: <strong>${res.totalSkippedFilled}</strong>${res.totalSkipped6000Plus > 0 ? ` · 6000+ Muaf: <strong>${res.totalSkipped6000Plus}</strong>` : ""} · Uyuşmazlık: <strong>${res.totalMismatch}</strong><br/><strong>Kontrol edip e-Okul'daki Kaydet düğmesine manuel basın.</strong>`;
+    outBox.className = `box ${res.totalMismatch > 0 ? "err" : (res.totalSkippedDiff || 0) > 0 ? "warn" : "ok"}`;
+    outBox.innerHTML = `<strong>Aktarım Tamamlandı:</strong> Doldurulan: <strong>${res.totalFilled}</strong> · G: <strong>${res.totalAbsent}</strong> · ✓ Aynı: <strong>${res.totalAlreadySame || 0}</strong> · ⚠ Farklı Korunan: <strong>${res.totalSkippedDiff || 0}</strong>${res.totalSkipped6000Plus > 0 ? ` · 6000+ Muaf: <strong>${res.totalSkipped6000Plus}</strong>` : ""} · Uyuşmazlık: <strong>${res.totalMismatch}</strong><br/><strong>Kontrol edip e-Okul'daki Kaydet düğmesine manuel basın.</strong>`;
   });
 
   $("btn-clear-marks").addEventListener("click", async () => {

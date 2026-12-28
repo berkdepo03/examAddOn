@@ -647,6 +647,7 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
           <div id="lab-ext-tabs" class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
             <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">📝 Not Aktar</button>
+            <button type="button" class="nav-tab" data-ext-tab="oyss" style="padding:6px 10px;font-size:12px">📋 OYSS Not Aktar</button>
             <button type="button" class="nav-tab" data-ext-tab="roster" style="padding:6px 10px;font-size:12px">👥 Liste Çek</button>
             <button type="button" class="nav-tab" data-ext-tab="progress" style="padding:6px 10px;font-size:12px">📊 Durum</button>
             <button type="button" class="nav-tab" data-ext-tab="settings" style="padding:6px 10px;font-size:12px">⚙️ Ayarlar</button>
@@ -710,6 +711,15 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
               <button type="button" class="btn" id="btn-lab-clear">✕ Önizleme &amp; Vurguları Temizle</button>
             </div>
             <div id="lab-fill-output" class="box hidden"></div>
+          </div>
+
+          <div id="ext-pane-oyss" class="hidden">
+            <div class="box">
+              <strong>📋 OYSS Not Aktar (Soru Bazlı Merkezi Sınav · Hazırlık Aşaması)</strong>
+              <div style="font-size:11.5px;margin-top:4px">
+                Ortak Yazılı Sınav Sistemi (OYSS) için her bir sorunun puanının (<code>S1, S2, …, Sn</code>) ayrı girileceği soru bazlı aktarım sekmesi hazırlanmıştır. Bir sonraki aşamada branş ve OYSS form yapısına göre yapılandırılacaktır.
+              </div>
+            </div>
           </div>
 
           <div id="ext-pane-roster" class="hidden">
@@ -982,7 +992,7 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
     function syncLabExtPanels() {
       $("lab-ext-tabs").classList.toggle("hidden", labHelpOpen);
       $("ext-pane-help").classList.toggle("hidden", !labHelpOpen);
-      ["scores", "roster", "progress", "settings"].forEach((id) => {
+      ["scores", "oyss", "roster", "progress", "settings"].forEach((id) => {
         $("ext-pane-" + id).classList.toggle("hidden", labHelpOpen || labActiveExtTab !== id);
       });
       if (!labHelpOpen && labActiveExtTab === "progress") renderLabProgressMatrix();
@@ -1098,7 +1108,9 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
           return;
         }
         const sk = parsedRes.packet.targetSlot;
-        labState.scorePacketsBySlot[sk] = parsedRes.packet;
+        labState.scorePacketsBySlot[sk] = Core.mergeScorePacketsByClass
+          ? Core.mergeScorePacketsByClass(labState.scorePacketsBySlot[sk], parsedRes.packet)
+          : parsedRes.packet;
         if (!labState.selectedSlots.includes(sk)) labState.selectedSlots.push(sk);
         $("lab-slot-select").value = sk;
         renderScorePacketSummary();
@@ -1147,8 +1159,8 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       const out = $("lab-fill-output");
       out.classList.remove("hidden");
       if (!res.ok) { out.className = "box err"; out.textContent = res.error; return; }
-      out.className = "box ok";
-      out.innerHTML = \`<strong>Satır Altı Önizleme Eklendi ✓ (\${escapeHtml(res.selectedSlotLabels.join(", "))}):</strong> \${res.insertedRows} satır eklendi · Eşleşen: <strong>\${res.matchedStudents}</strong> · G: <strong>\${res.absentStudents}</strong>\${res.skipped6000PlusStudents > 0 ? \` · 6000+ Muaf: <strong>\${res.skipped6000PlusStudents}</strong>\` : ""} · Uyuşmazlık: <strong>\${res.mismatchStudents}</strong>\`;
+      out.className = "box " + (res.diffScoreStudents > 0 ? "warn" : "ok");
+      out.innerHTML = \`<strong>Satır Altı Önizleme Eklendi ✓ (\${escapeHtml(res.selectedSlotLabels.join(", "))}):</strong> \${res.insertedRows} satır · Aktarıma Hazır: <strong>\${res.readyToTransferStudents ?? res.matchedStudents}</strong>\${res.sameScoreStudents > 0 ? \` · ✓ Aynı: <strong>\${res.sameScoreStudents}</strong>\` : ""}\${res.diffScoreStudents > 0 ? \` · ⚠ Farklı (Korundu): <strong>\${res.diffScoreStudents}</strong>\` : ""} · G: <strong>\${res.absentStudents}</strong>\${res.skipped6000PlusStudents > 0 ? \` · 6000+ Muaf: <strong>\${res.skipped6000PlusStudents}</strong>\` : ""} · Uyuşmazlık: <strong>\${res.mismatchStudents}</strong>\`;
     });
 
     $("btn-lab-fill").addEventListener("click", () => {

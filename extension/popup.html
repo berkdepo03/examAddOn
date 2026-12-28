@@ -20,6 +20,7 @@
 
   <nav id="main-tabs-nav" class="tabs" role="tablist">
     <button type="button" class="tab active" data-tab="scores"><span>📝</span><span>Not Aktar</span></button>
+    <button type="button" class="tab" data-tab="oyss"><span>📋</span><span>OYSS Not Aktar</span></button>
     <button type="button" class="tab" data-tab="roster"><span>👥</span><span>Liste Çek</span></button>
     <button type="button" class="tab" data-tab="progress"><span>📊</span><span>Durum</span></button>
     <button type="button" class="tab" data-tab="settings"><span>⚙️</span><span>Ayarlar</span></button>
@@ -84,7 +85,29 @@
       <div id="fill-result-box" class="box hidden"></div>
     </section>
 
-    <!-- SEKME 2: ÖĞRENCİ LİSTESİ ÇEK (KAYIPSIZ & TARİHLİ) -->
+    <!-- SEKME 2: OYSS NOT AKTAR (SORU BAZLI MERKEZİ SINAV HAZIRLIĞI) -->
+    <section id="pane-oyss" class="pane hidden">
+      <div class="box">
+        <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
+          <strong>📋 OYSS Not Aktar (Soru Bazlı Not Girişi)</strong>
+          <span class="chip" style="background:#0369a1;color:#ffffff">Hazırlık Aşaması</span>
+        </div>
+        <div style="font-size:11px;margin-top:4px;line-height:1.45">
+          <strong>Ortak Yazılı Sınav Sistemi (OYSS)</strong>, standart sınav notundan farklı olarak her öğrencinin <strong>her bir sorudan aldığı puanın (S1, S2, S3, …)</strong> ayrı kutulara girildiği merkezi sınav sistemidir. Farklı branşlara göre soru bazlı aktarım bir sonraki aşamada buraya eklenecektir.
+        </div>
+      </div>
+      <div id="oyss-detect-box" class="box"></div>
+      <div class="box ok">
+        <strong>📌 Planlanan OYSS Akışı:</strong>
+        <ol class="guide-list">
+          <li>Hızlı Oku'dan öğrenci × soru bazlı (<code>S1..Sn</code>) puan matrisi aktarımı</li>
+          <li>Okul numarası öncelikli eşleştirme ve mevcut dolu soru kutularında <code>✓ Aynı</code> / <code>⚠ Farklı</code> koruması</li>
+          <li>Farklı branşlara ve merkezi sınav şablonlarına göre yalnızca önizleme + manuel onaylı aktarım</li>
+        </ol>
+      </div>
+    </section>
+
+    <!-- SEKME 3: ÖĞRENCİ LİSTESİ ÇEK (KAYIPSIZ & TARİHLİ) -->
     <section id="pane-roster" class="pane hidden">
       <div id="roster-auto-status-bar" class="box" style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;padding:6px 8px">
         <span id="roster-auto-pill" class="chip">🤖 Otomatik Liste Çekimi: Açık</span>
@@ -211,7 +234,8 @@
       <div class="box ok">
         <strong>📘 Hızlı Kullanım Rehberi:</strong>
         <ol class="guide-list">
-          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya indirdiğiniz not dosyasını yükleyin. <em>Otomatik Önizleme</em> açıksa her öğrencinin satır altında puanı kendiliğinden gösterilir; puan kutusuna (ör. <code>75 ↑</code>) tıklayarak tek tek veya toplu aktarıp e-Okul'daki <strong>Kaydet</strong> düğmesine manuel basın.</li>
+          <li><strong>📝 Not Aktar:</strong> Hızlı Oku'dan <em>"1. Eklentiye Aktar"</em> deyin veya not dosyasını yükleyin. Farklı sınıflar aynı sütunda birleştirilir; <em>Otomatik Önizleme</em> yalnızca satır altında gösterir, asla otomatik yazmaz. e-Okul'da aynı puan varsa <code>✓ Aynı</code>, farklı puan varsa <code>⚠ Farklı</code> uyarısı gösterilir ve mevcut veri korunur.</li>
+          <li><strong>📋 OYSS Not Aktar:</strong> Ortak Yazılı Sınav Sistemi (soru bazlı <code>S1..Sn</code> puan girişi) için ayrılmış sekme.</li>
           <li><strong>👥 Liste Çek:</strong> Tek sınıfta anlık çekim yapabilir veya <em>🤖 Tüm Sınıfları Otomatik Gez &amp; Çek</em> ile tüm şubelerinizin listesini ana branş üzerinden kendiliğinden gezdirip kayıpsız toplayabilirsiniz. Eksik öğrenciler asla silinmez.</li>
           <li><strong>📊 Durum:</strong> e-Okul şablonuna uygun tabloda (<code>Sınıf · Liste · 1.Y · 2.Y · Etkinlik · Proje</code>) güncellenen sınıf listelerini ve girilen notları tek bakışta takip edebilirsiniz.</li>
           <li><strong>⚙️ Ayarlar:</strong> Otomatik liste çekme, otomatik satır altı önizleme, 6000+ öğrenci muafiyeti ve dolu kutu korumasını dilediğiniz an değiştirebilirsiniz.</li>

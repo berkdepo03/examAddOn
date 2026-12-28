@@ -115,15 +115,18 @@
     const existing = await storageGet(["hoScorePacketsBySlot"]);
     const map = Object.assign({}, existing.hoScorePacketsBySlot || {});
     const slotKey = Core.resolveSlotDef(packet.targetSlot || "yazili_1").key;
-    map[slotKey] = packet;
+    const mergedPacket = Core.mergeScorePacketsByClass
+      ? Core.mergeScorePacketsByClass(map[slotKey], packet)
+      : packet;
+    map[slotKey] = mergedPacket;
 
-    const toSave = { hoScorePacket: packet, hoScorePacketsBySlot: map };
+    const toSave = { hoScorePacket: mergedPacket, hoScorePacketsBySlot: map };
     if (siteRosters) toSave.hoSiteRostersByClass = siteRosters;
     await storageSet(toSave);
 
     return {
       ok: true,
-      packet,
+      packet: mergedPacket,
       compatibility: parsed.compatibility,
       loadedSlotCount: Object.keys(map).length,
     };

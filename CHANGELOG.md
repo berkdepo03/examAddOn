@@ -2,6 +2,21 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.7.0] - 2026-12-29
+### Çoklu Sınıf Puan Koruma, Salt-Önizleme Güvenliği (`✓ Aynı` / `⚠ Farklı`) & Yeni `📋 OYSS Not Aktar` Sekmesi
+- **Hatalı "Bu sınıf için not bulunmamaktadır" Uyarısının Kökten Giderilmesi (`mergeScorePacketsByClass`, `renderInlinePreviewRows`):**
+  - Aynı sınav sütununa (`yazili_1` vb.) farklı zamanlarda başka sınıfların notları yüklendiğinde önceki sınıfların silinmesi önlendi; her yeni sınıf mevcut sınıflarla birleştirilir (`mergeScorePacketsByClass`).
+  - e-Okul'da sınav giriş kutusu kapalı/salt-okunur olduğunda (`editableCount === 0`) bile yüklü sınıfın puanları alt satırda eksiksiz önizlenir ve mevcut girilmiş notlarla karşılaştırılır; başka bir yüklü sütunda aktif sınıfın notu varsa otomatik algılanır.
+  - Eklenti panelindeki "Yüklü Notları Temizle" düğmesi 2 adımlı onayla eklendi.
+- **Sıfır Otomatik Veri Girişi & Mevcut Not Karşılaştırması (`compareExistingAndTargetScore`, `transferSingleCellScore`, `fillScoresIntoPage`):**
+  - Otomatik satır altı önizleme **asla** e-Okul `<input>` kutularına otomatik veri yazmaz; aktarım yalnızca öğretmen manuel tıkladığında gerçekleştirilir.
+  - Hem açık hem kapalı e-Okul sütunlarında halihazırda kayıtlı notlar Hızlı Oku puanıyla karşılaştırılır:
+    - **Aynı not varsa (`state === "same"`):** Alt satırda puan ve aktarım düğmesi yerine yalnızca **`✓ Aynı`** etiketi gösterilir; kutuya tekrar yazılmaz.
+    - **Farklı not varsa (`state === "different"`):** Mevcut e-Okul verisi varsayılan olarak (`skipAlreadyFilled: true`) hem toplu aktarımda hem tekil tıklamada korunur; alt satırda **`⚠ Farklı: <puan>`** ve satır açıklamasında `e-Okul X ≠ Hızlı Oku Y` gösterilir.
+  - Üst bilgilendirme şeridi artık `Aktarıma Hazır`, `✓ Aynı (Girilmiş)` ve `⚠ Farklı Not (Korundu)` sayaçlarını şeffaf biçimde raporlar.
+- **Yeni `📋 OYSS Not Aktar` Sekmesi (`detectOyssPageSkeleton`, `content-eokul.js`, `popup.html/js`, `standalone/examAddOn-tek-dosya.html`):**
+  - e-Okul'un merkezi sınavlar için sunduğu **OYSS (Ortak Yazılı Sınav Sistemi — soru bazlı `S1..Sn` puan girişi)** modülü için ayrı **`📋 OYSS Not Aktar`** sekmesi ve salt-okunur OYSS soru sütunu algılayıcısı eklendi; bir sonraki aşamada farklı branşlar için soru bazlı aktarım akışı bu sekme üzerinden genişletilecektir.
+
 ## [1.6.1] - 2026-12-28
 ### Kontrollü Bekleme Süreleri, Yavaş Sayfa Yüklenme Koruması & Bayat Tablo Engeli
 - **Sakin ve Kademeli Bekleme Takvimi (`AUTO_CRAWL_TIMING`, `content-eokul.js`):**
