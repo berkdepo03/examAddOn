@@ -1,0 +1,31 @@
+{
+  "name": "exam-addon",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "description": "Hızlı Oku ↔ e-Okul bağımsız Manifest V3 tarayıcı eklentisi (Chrome, Edge, Firefox) — versiyonlu JSON veri sözleşmesi, satır altı önizleme ve kayıpsız öğrenci listesi aktarımı.",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/berkdepo03/examAddOn.git"
+  },
+  "contracts": {
+    "bridgeChannel": "HIZLI_OKU_EOKUL_BRIDGE_V1",
+    "bridgeProtocolVersion": "1.1.0",
+    "scorePacket": {
+      "format": "hizli-oku.eokul.score-packet",
+      "supportedMajor": 1,
+      "minVersion": "1.0.0",
+      "maxKnownVersion": "1.1.0"
+    },
+    "rosterBundle": {
+      "format": "hizli-oku.eokul.roster-bundle",
+      "version": "1.0.0",
+      "major": 1
+    }
+  },
+  "scripts": {
+    "verify": "node scripts/verify-contracts.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node scripts/verify-contracts.mjs"
+  }
+}

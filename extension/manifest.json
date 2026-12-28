@@ -1,0 +1,55 @@
+{
+  "manifest_version": 3,
+  "name": "Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)",
+  "short_name": "examAddOn",
+  "version": "1.2.0",
+  "description": "Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.",
+  "homepage_url": "https://github.com/berkdepo03/examAddOn",
+  "permissions": [
+    "storage",
+    "activeTab",
+    "tabs"
+  ],
+  "host_permissions": [
+    "https://e-okul.meb.gov.tr/*",
+    "http://localhost/*",
+    "http://127.0.0.1/*",
+    "http://192.168.*/*",
+    "file:///*"
+  ],
+  "action": {
+    "default_title": "Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)",
+    "default_popup": "popup.html"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://e-okul.meb.gov.tr/*",
+        "file:///*"
+      ],
+      "js": [
+        "shared-eokul-core.js",
+        "content-eokul.js"
+      ],
+      "run_at": "document_idle"
+    },
+    {
+      "matches": [
+        "http://localhost/*",
+        "http://127.0.0.1/*",
+        "http://192.168.*/*"
+      ],
+      "js": [
+        "shared-eokul-core.js",
+        "content-hizlioku.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "eokul-kopru@hizlioku.local",
+      "strict_min_version": "109.0"
+    }
+  }
+}

@@ -1,0 +1,783 @@
+/*
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.2.0
+ * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
+ * - Gelen her Puan JSON paketini `Core.parseScorePacketByVersion` ile versiyon ve uyumluluk kontrolünden geçirir.
+ * - Chrome, Edge ve Firefox (Manifest V3) ile tam uyumludur.
+ */
+(function initEokulContentBridge() {
+  "use strict";
+
+  const Core = window.HizliOkuEokulCore;
+  if (!Core) return;
+  if (window.__HIZLI_OKU_EOKUL_CONTENT_LOADED__) return;
+
+  const pageCheck = Core.detectEokulPage(document);
+  if (!pageCheck.isEokulLike) return;
+  window.__HIZLI_OKU_EOKUL_CONTENT_LOADED__ = true;
+
+  const extApi =
+    typeof browser !== "undefined" && browser.storage
+      ? browser
+      : typeof chrome !== "undefined" && chrome.storage
+        ? chrome
+        : null;
+
+  function storageGet(keys) {
+    return new Promise((resolve) => {
+      if (!extApi || !extApi.storage || !extApi.storage.local) {
+        resolve({});
+        return;
+      }
+      try {
+        const res = extApi.storage.local.get(keys, (items) => {
+          resolve(items || {});
+        });
+        if (res && typeof res.then === "function") {
+          res.then((items) => resolve(items || {})).catch(() => resolve({}));
+        }
+      } catch {
+        resolve({});
+      }
+    });
+  }
+
+  function storageSet(obj) {
+    return new Promise((resolve) => {
+      if (!extApi || !extApi.storage || !extApi.storage.local) {
+        resolve(false);
+        return;
+      }
+      try {
+        const res = extApi.storage.local.set(obj, () => resolve(true));
+        if (res && typeof res.then === "function") {
+          res.then(() => resolve(true)).catch(() => resolve(false));
+        }
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  function triggerJsonDownload(fileName, obj) {
+    const blob = new Blob([JSON.stringify(obj, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    setTimeout(() => {
+      a.remove();
+      URL.revokeObjectURL(url);
+    }, 300);
+  }
+
+  function safeSlug(raw) {
+    return (
+      String(raw || "sinif")
+        .normalize("NFC")
+        .replace(/ğ/gi, "g")
+        .replace(/ü/gi, "u")
+        .replace(/ş/gi, "s")
+        .replace(/ı/gi, "i")
+        .replace(/İ/gi, "I")
+        .replace(/ö/gi, "o")
+        .replace(/ç/gi, "c")
+        .replace(/[^A-Za-z0-9_-]+/g, "_")
+        .replace(/^_+|_+$/g, "") || "sinif"
+    );
+  }
+
+  async function pullAndStoreCurrentClassRoster() {
+    const extracted = Core.extractRosterFromPage(document);
+    if (!extracted.ok) return extracted;
+
+    const stored = await storageGet([
+      "hoPulledRostersByClass",
+      "hoSiteRostersByClass",
+    ]);
+    const pulledMap = Object.assign({}, stored.hoPulledRostersByClass || {});
+    const siteMap = Object.assign({}, stored.hoSiteRostersByClass || {});
+    const classKey =
+      extracted.canonicalClassKey || safeSlug(extracted.className).toLowerCase();
+
+    const prevEntry = siteMap[classKey] || pulledMap[classKey] || null;
+    const prevStudents = prevEntry
+      ? prevEntry.mergedNonDestructiveList || prevEntry.students || []
+      : [];
+
+    const diff = Core.computeZeroLossRosterDiff(
+      prevStudents,
+      extracted.students,
+      extracted.className,
+      extracted.extractedDateTr
+    );
+
+    const record = Object.assign({}, extracted, {
+      classKey,
+      diffSummary: {
+        hadPrevious: diff.hadPrevious,
+        previousCount: diff.previousCount,
+        incomingCount: diff.incomingCount,
+        keptCount: diff.keptCount,
+        newCount: diff.newCount,
+        reactivatedCount: diff.reactivatedCount,
+        nameUpdatedCount: diff.nameUpdatedCount,
+        missingPreservedCount: diff.missingPreservedCount,
+      },
+      missingPreserved: diff.missingPreserved,
+      newlyAdded: diff.newlyAdded,
+      mergedNonDestructiveList: diff.mergedNonDestructiveList,
+    });
+
+    pulledMap[classKey] = record;
+    await storageSet({
+      hoPulledRostersByClass: pulledMap,
+      hoLastPulledRoster: record,
+    });
+    return { ok: true, record, diff, totalStagedClasses: Object.keys(pulledMap).length };
+  }
+
+  if (extApi && extApi.runtime && extApi.runtime.onMessage) {
+    extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+      if (!msg || typeof msg !== "object") return false;
+      if (msg.type === "EOKUL_INSPECT_PAGE") {
+        sendResponse({
+          ok: true,
+          info: Core.detectEokulPage(document),
+          contract: Core.getContractManifest(),
+        });
+        return false;
+      }
+      if (msg.type === "EOKUL_FILL_SCORES") {
+        const res = Core.fillScoresIntoPage(document, msg.packet, msg.options);
+        sendResponse(res);
+        return false;
+      }
+      if (msg.type === "EOKUL_FILL_MULTI_SLOTS") {
+        const res = Core.fillMultipleSlotsIntoPage(
+          document,
+          msg.packetsBySlot,
+          msg.selectedSlots,
+          msg.options
+        );
+        sendResponse(res);
+        return false;
+      }
+      if (msg.type === "EOKUL_RENDER_INLINE_PREVIEW") {
+        const res = Core.renderInlinePreviewRows(
+          document,
+          msg.packetsBySlot || msg.packet,
+          msg.options
+        );
+        sendResponse(res);
+        return false;
+      }
+      if (msg.type === "EOKUL_CLEAR_INLINE_PREVIEW") {
+        const removed = Core.clearInlinePreviewRows(document);
+        sendResponse({ ok: true, removed });
+        return false;
+      }
+      if (msg.type === "EOKUL_ACTIVATE_SLOT") {
+        const res = Core.activateSlotAndList(document, msg.slotKey);
+        sendResponse(res);
+        return false;
+      }
+      if (msg.type === "EOKUL_CLEAR_HIGHLIGHTS") {
+        Core.clearPageHighlights(document);
+        sendResponse({ ok: true });
+        return false;
+      }
+      if (msg.type === "EOKUL_PULL_ROSTER") {
+        pullAndStoreCurrentClassRoster()
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      return false;
+    });
+  }
+
+  // Sayfa içi yüzen mini kontrol paneli (Shadow DOM ile e-Okul CSS'inden %100 izole!)
+  const host = document.createElement("div");
+  host.id = "hizli-oku-eokul-dock-host";
+  host.style.cssText =
+    "position:fixed;right:14px;bottom:14px;z-index:2147483640;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;";
+  document.body.appendChild(host);
+
+  const shadow = host.attachShadow({ mode: "open" });
+  const uiState = {
+    open: false,
+    tab: "scores",
+    slotKey: "yazili_1",
+    selectedPreviewSlots: ["yazili_1"],
+    verifyName: true,
+    skipAlreadyFilled: true,
+    scorePacket: null,
+    scorePacketsBySlot: {},
+    pulledMap: {},
+    lastPreviewResult: null,
+    lastFillResult: null,
+    lastRosterResult: null,
+    notice: "",
+    noticeTone: "info",
+  };
+
+  function syncPacketIntoSlotMap(rawPkt, preferredSlot) {
+    const parsed = Core.parseScorePacketByVersion(rawPkt, {
+      fallbackSlot: preferredSlot || uiState.slotKey || "yazili_1",
+    });
+    if (!parsed.ok) {
+      return parsed;
+    }
+    const sk = Core.resolveSlotDef(
+      preferredSlot || parsed.packet.targetSlot || uiState.slotKey || "yazili_1"
+    ).key;
+    const normalized = Object.assign({}, parsed.packet, { targetSlot: sk });
+    uiState.scorePacketsBySlot[sk] = normalized;
+    uiState.scorePacket = normalized;
+    uiState.slotKey = sk;
+    if (!uiState.selectedPreviewSlots.includes(sk)) {
+      uiState.selectedPreviewSlots = [...uiState.selectedPreviewSlots, sk];
+    }
+    return parsed;
+  }
+
+  function escapeHtml(s) {
+    return String(s == null ? "" : s)
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  async function hydrateFromStorage() {
+    const data = await storageGet([
+      "hoScorePacket",
+      "hoScorePacketsBySlot",
+      "hoPulledRostersByClass",
+      "hoLastPulledRoster",
+    ]);
+    const rawMap = Object.assign(
+      {},
+      window.__HIZLI_OKU_INITIAL_SCORE_PACKETS__ || {},
+      data.hoScorePacketsBySlot || {}
+    );
+    uiState.scorePacketsBySlot = {};
+    for (const [k, pkt] of Object.entries(rawMap)) {
+      syncPacketIntoSlotMap(pkt, k);
+    }
+    if (data.hoScorePacket) {
+      syncPacketIntoSlotMap(data.hoScorePacket, data.hoScorePacket.targetSlot);
+    } else {
+      const loadedKeys = Object.keys(uiState.scorePacketsBySlot);
+      if (loadedKeys.length > 0) {
+        uiState.slotKey = loadedKeys[0];
+        uiState.scorePacket = uiState.scorePacketsBySlot[loadedKeys[0]];
+        uiState.selectedPreviewSlots = [...loadedKeys];
+      }
+    }
+    uiState.pulledMap = data.hoPulledRostersByClass || {};
+    renderDock();
+  }
+
+  function renderDock() {
+    const info = Core.detectEokulPage(document);
+    const activeSlot = info.slotStates[uiState.slotKey] || info.slotStates.yazili_1;
+    const stagedList = Object.values(uiState.pulledMap || {});
+    const totalStagedStudents = stagedList.reduce(
+      (sum, item) => sum + (item.studentCount || 0),
+      0
+    );
+
+    const styleCss = `
+      * { box-sizing: border-box; }
+      .fab {
+        display: inline-flex; align-items: center; gap: 6px;
+        padding: 9px 13px; border-radius: 999px;
+        border: 2px solid #075985; background: #0369a1; color: #ffffff;
+        font-size: 12.5px; font-weight: 800; cursor: pointer;
+        box-shadow: 0 8px 22px rgba(15, 23, 42, 0.34);
+      }
+      .fab:hover { background: #075985; }
+      .panel {
+        width: min(378px, calc(100vw - 24px));
+        max-height: min(84vh, 640px);
+        display: flex; flex-direction: column;
+        background: #ffffff; color: #0f172a;
+        border: 2px solid #0369a1; border-radius: 12px;
+        box-shadow: 0 14px 36px rgba(15, 23, 42, 0.36);
+        overflow: hidden;
+      }
+      .head {
+        display: flex; align-items: center; justify-content: space-between; gap: 8px;
+        padding: 9px 11px; background: #0369a1; color: #ffffff;
+      }
+      .head-title { font-size: 13px; font-weight: 800; line-height: 1.2; }
+      .head-sub { font-size: 10.5px; color: #f0f9ff; }
+      .icon-btn {
+        border: 1px solid #bae6fd; background: #075985; color: #ffffff;
+        border-radius: 6px; padding: 3px 8px; font-size: 11px; font-weight: 800; cursor: pointer;
+      }
+      .icon-btn:hover { background: #0c4a6e; }
+      .tabs {
+        display: flex; flex-wrap: wrap; gap: 4px;
+        padding: 6px 8px; background: #f1f5f9; border-bottom: 1px solid #cbd5e1;
+      }
+      .tab {
+        flex: 1 1 auto; padding: 6px 8px; border-radius: 7px;
+        border: 1px solid #cbd5e1; background: #ffffff; color: #0f172a;
+        font-size: 11.5px; font-weight: 800; cursor: pointer; text-align: center;
+      }
+      .tab.active { background: #0369a1; border-color: #075985; color: #ffffff; }
+      .body { padding: 10px; overflow-y: auto; display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+      .meta-bar {
+        display: flex; flex-wrap: wrap; gap: 4px;
+        padding: 6px 8px; border-radius: 8px; background: #f8fafc; border: 1px solid #cbd5e1;
+        font-size: 11px; font-weight: 700; color: #0f172a;
+      }
+      .badge {
+        display: inline-block; padding: 2px 6px; border-radius: 5px;
+        font-size: 10.5px; font-weight: 800;
+      }
+      .b-sky { background: #0369a1; color: #ffffff; }
+      .b-ok { background: #047857; color: #ffffff; }
+      .b-warn { background: #b45309; color: #ffffff; }
+      .b-err { background: #be123c; color: #ffffff; }
+      .b-soft { background: #e2e8f0; color: #0f172a; }
+      .box {
+        padding: 8px 9px; border-radius: 8px; border: 1px solid #cbd5e1;
+        background: #f8fafc; color: #0f172a; line-height: 1.4;
+      }
+      .box.ok { background: #ecfdf5; border-color: #34d399; color: #064e3b; }
+      .box.warn { background: #fffbeb; border-color: #f59e0b; color: #78350f; }
+      .box.err { background: #fff1f2; border-color: #fb7185; color: #881337; }
+      label.field { display: flex; flex-direction: column; gap: 3px; font-size: 11px; font-weight: 800; color: #1e293b; }
+      select {
+        width: 100%; padding: 6px 8px; border-radius: 7px;
+        border: 1px solid #64748b; background: #ffffff; color: #0f172a;
+        font-size: 12px; font-weight: 700;
+      }
+      .chk { display: flex; align-items: center; gap: 6px; font-size: 11.5px; font-weight: 700; color: #0f172a; cursor: pointer; }
+      .row-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+      .btn {
+        flex: 1 1 auto; padding: 7px 10px; border-radius: 7px;
+        border: 1px solid #64748b; background: #ffffff; color: #0f172a;
+        font-size: 11.5px; font-weight: 800; cursor: pointer; text-align: center;
+      }
+      .btn:hover { background: #f1f5f9; }
+      .btn-primary { background: #047857; border-color: #065f46; color: #ffffff; }
+      .btn-primary:hover { background: #065f46; }
+      .btn-sky { background: #0369a1; border-color: #075985; color: #ffffff; }
+      .btn-sky:hover { background: #075985; }
+      .btn-amber { background: #b45309; border-color: #92400e; color: #ffffff; }
+      .btn-amber:hover { background: #92400e; }
+      .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+      .mini-list { max-height: 130px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 6px; background: #ffffff; }
+      .mini-item { padding: 5px 7px; border-bottom: 1px solid #e2e8f0; font-size: 11px; line-height: 1.35; }
+      .mini-item:last-child { border-bottom: 0; }
+      .hidden-input { display: none; }
+    `;
+
+    if (!uiState.open) {
+      shadow.innerHTML = `
+        <style>${styleCss}</style>
+        <button type="button" class="fab" id="ho-open-btn" title="examAddOn · Hızlı Oku ↔ e-Okul panelini aç">
+          <span>⚡ examAddOn v${escapeHtml(Core.VERSION)}</span>
+          <span class="badge b-soft">${escapeHtml(info.classMeta.shortClassName || "Liste")} (${info.studentRowCount})</span>
+        </button>
+      `;
+      const btn = shadow.getElementById("ho-open-btn");
+      if (btn) btn.addEventListener("click", () => { uiState.open = true; renderDock(); });
+      return;
+    }
+
+    const slotOptionsHtml = Core.SLOT_DEFINITIONS.map(
+      (d) =>
+        `<option value="${d.key}" ${uiState.slotKey === d.key ? "selected" : ""}>${escapeHtml(d.label)} ${info.slotStates[d.key] && info.slotStates[d.key].editableCount > 0 ? "(Açık ✓)" : "(Kapalı)"}</option>`
+    ).join("");
+
+    const loadedSlotKeys = Object.keys(uiState.scorePacketsBySlot || {});
+    const activeSelectedSlots = uiState.selectedPreviewSlots.filter((k) =>
+      loadedSlotKeys.includes(k)
+    );
+    const effectiveSelectedSlots =
+      activeSelectedSlots.length > 0
+        ? activeSelectedSlots
+        : loadedSlotKeys.length > 0
+          ? [loadedSlotKeys[0]]
+          : [];
+
+    const activePkt = uiState.scorePacketsBySlot[uiState.slotKey] || uiState.scorePacket;
+    const activeCompat = activePkt && activePkt._contractCheck ? activePkt._contractCheck : null;
+
+    const loadedChipsHtml =
+      loadedSlotKeys.length > 0
+        ? `<div class="box">
+             <div style="font-size:11px;font-weight:800;margin-bottom:4px">Sayfada Gösterilecek / Aktarılacak Veri Türleri:</div>
+             <div style="display:flex;flex-wrap:wrap;gap:5px">
+               ${loadedSlotKeys
+                 .map((k) => {
+                   const def = Core.resolveSlotDef(k);
+                   const pkt = uiState.scorePacketsBySlot[k];
+                   const checked = effectiveSelectedSlots.includes(k);
+                   return `<label style="display:inline-flex;align-items:center;gap:4px;padding:3px 6px;border-radius:6px;border:1px solid ${checked ? "#0369a1" : "#94a3b8"};background:${checked ? "#e0f2fe" : "#ffffff"};color:#0f172a;font-size:11px;font-weight:800;cursor:pointer">
+                     <input type="checkbox" data-ho-slot-toggle="${k}" ${checked ? "checked" : ""} />
+                     <span>${escapeHtml(def.label)} (${pkt.studentCount || (pkt.rows || []).length}) · v${escapeHtml(pkt.schemaVersion || "?")}</span>
+                   </label>`;
+                 })
+                 .join("")}
+             </div>
+           </div>`
+        : "";
+
+    const scoresTabHtml = `
+      ${
+        loadedSlotKeys.length > 0
+          ? `<div class="box ${activeCompat && activeCompat.hasWarning ? "warn" : "ok"}">
+               <strong>Yüklü Puan Paketi (${loadedSlotKeys.length} sütun):</strong> ${escapeHtml(
+                 activePkt && activePkt.examTitle ? activePkt.examTitle : "Sınav"
+               )} · ${escapeHtml(
+                 activePkt && activePkt.scopeLabel ? activePkt.scopeLabel : ""
+               )}
+               <div style="margin-top:3px">
+                 <span class="badge ${activeCompat && activeCompat.hasWarning ? "b-warn" : "b-ok"}">JSON v${escapeHtml(activePkt && activePkt.schemaVersion ? activePkt.schemaVersion : "?")}</span>
+                 ${activePkt && activePkt.producer && activePkt.producer.appVersion ? `<span class="badge b-soft">Hızlı Oku v${escapeHtml(activePkt.producer.appVersion)}</span>` : ""}
+               </div>
+               ${activeCompat && activeCompat.warning ? `<div style="margin-top:4px;font-size:11px">${escapeHtml(activeCompat.warning)}</div>` : ""}
+             </div>`
+          : `<div class="box warn">
+               Henüz puan paketi yüklenmedi. Hızlı Oku'dan <strong>"1. Eklentiye Aktar"</strong> butonuna basın veya aşağıdan versiyonlu JSON (<code>v${escapeHtml(Core.SCORE_PACKET_CONTRACT.minVersion)}–v${escapeHtml(Core.SCORE_PACKET_CONTRACT.maxKnownVersion)}</code>) yükleyin.
+             </div>`
+      }
+      <label class="field">
+        <span>Aktif / Yeni Yüklenecek Veri Türü</span>
+        <select id="ho-slot-select">${slotOptionsHtml}</select>
+      </label>
+      ${loadedChipsHtml}
+      ${
+        activeSlot && activeSlot.editableCount === 0
+          ? `<div class="box warn">
+               <strong>"${escapeHtml(activeSlot.label)}" veri girişi şu an pasif!</strong>
+               Yine de <strong>"Satır Altında Göster"</strong> ile tüm puanları her öğrencinin altında inceleyebilirsiniz. Veri girişini açmak için üstten onay kutusunu işaretleyip Listele'ye basın.
+               <div class="row-btns" style="margin-top:6px">
+                 <button type="button" class="btn btn-amber" id="ho-open-slot-btn">${escapeHtml(activeSlot.label)} Kutusunu İşaretle &amp; Listele</button>
+               </div>
+             </div>`
+          : ""
+      }
+      <label class="chk"><input type="checkbox" id="ho-chk-verify" ${uiState.verifyName ? "checked" : ""} /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
+      <label class="chk"><input type="checkbox" id="ho-chk-skip-filled" ${uiState.skipAlreadyFilled ? "checked" : ""} /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
+      <div class="row-btns">
+        <button type="button" class="btn btn-sky" id="ho-preview-rows-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>👁 Satır Altında Göster</button>
+        <button type="button" class="btn btn-primary" id="ho-fill-btn" ${effectiveSelectedSlots.length === 0 ? "disabled" : ""}>${effectiveSelectedSlots.length > 1 ? `⬆ Tümünü Aktar (${effectiveSelectedSlots.length})` : "⬆ Kutulara Aktar"}</button>
+      </div>
+      <div class="row-btns">
+        <button type="button" class="btn" id="ho-upload-json-btn">📂 JSON Yükle / Sütun Ekle</button>
+        <button type="button" class="btn" id="ho-clear-marks-btn">✕ Önizleme &amp; Vurgu Temizle</button>
+      </div>
+      <input type="file" id="ho-score-file" accept=".json,application/json" class="hidden-input" />
+      ${
+        uiState.lastPreviewResult && uiState.lastPreviewResult.ok
+          ? `<div class="box ok">
+               <strong>Satır Altı Önizleme Eklendi ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
+               Eşleşen: <strong>${uiState.lastPreviewResult.matchedStudents}</strong> · Girmedi (G): <strong>${uiState.lastPreviewResult.absentStudents}</strong> · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Veri girişi pasif olduğu için salt-okunur önizleme gösterildi.</em>" : "<br/><em>Her satırdaki ↑ Aktar ile tek tek veya yukarıdan toplu aktarabilirsiniz.</em>"}
+             </div>`
+          : ""
+      }
+      ${
+        uiState.lastFillResult
+          ? uiState.lastFillResult.ok
+            ? `<div class="box ${(uiState.lastFillResult.totalMismatch || uiState.lastFillResult.mismatchCount || 0) > 0 ? "err" : "ok"}">
+                 <strong>Aktarım Özeti:</strong><br/>
+                 Doldurulan: <strong>${uiState.lastFillResult.totalFilled ?? uiState.lastFillResult.filledCount ?? 0}</strong> ·
+                 G: <strong>${uiState.lastFillResult.totalAbsent ?? uiState.lastFillResult.absentCount ?? 0}</strong> ·
+                 Dolu Korunan: <strong>${uiState.lastFillResult.totalSkippedFilled ?? uiState.lastFillResult.skippedFilledCount ?? 0}</strong> ·
+                 Uyuşmazlık: <strong>${uiState.lastFillResult.totalMismatch ?? uiState.lastFillResult.mismatchCount ?? 0}</strong>
+                 <div style="margin-top:4px;font-weight:800">Son kontrol sonrası e-Okul'daki <u>Kaydet</u> düğmesine manuel basın.</div>
+               </div>`
+            : `<div class="box err">${escapeHtml(uiState.lastFillResult.error || "İşlem tamamlanamadı.")}</div>`
+          : ""
+      }
+    `;
+
+    const lastR = uiState.lastRosterResult;
+    const rosterTabHtml = `
+      <div class="box">
+        <strong>Kayıpsız Koruma Kuralı Aktif:</strong> Yeni çekilen e-Okul listesinde eksik olan öğrenciler <strong>ASLA silinmez</strong>; pasif uyarı ve açıklama notuyla korunur (<code>Liste JSON v${escapeHtml(Core.ROSTER_BUNDLE_CONTRACT.currentVersion)}</code>).
+      </div>
+      <div class="row-btns">
+        <button type="button" class="btn btn-sky" id="ho-pull-roster-btn">Bu Sınıfın Listesini Çek (${info.studentRowCount} Öğr.)</button>
+      </div>
+      ${
+        lastR && lastR.ok
+          ? `<div class="box ${lastR.diff.missingPreservedCount > 0 ? "warn" : "ok"}">
+               <strong>${escapeHtml(lastR.record.className)} Çekildi ✓</strong> (${lastR.record.studentCount} aktif öğrenci)<br/>
+               ${
+                 lastR.diff.hadPrevious
+                   ? `Korunan: <strong>${lastR.diff.keptCount}</strong> · Yeni: <strong>${lastR.diff.newCount}</strong> · Eksik (Silinmedi, Not Eklendi): <strong>${lastR.diff.missingPreservedCount}</strong>`
+                   : `İlk çekim tamamlandı (${lastR.record.studentCount} öğrenci).`
+               }
+             </div>
+             ${
+               lastR.diff.missingPreservedCount > 0
+                 ? `<div class="mini-list">
+                      ${lastR.diff.missingPreserved
+                        .map(
+                          (m) =>
+                            `<div class="mini-item"><span class="badge b-warn">Silinmedi</span> <strong>${escapeHtml(m.schoolNumber)} · ${escapeHtml(m.fullName)}</strong><br/><span>${escapeHtml(m.statusNote)}</span></div>`
+                        )
+                        .join("")}
+                    </div>`
+                 : ""
+             }`
+          : ""
+      }
+      ${
+        stagedList.length > 0
+          ? `<div class="box">
+               <strong>Hafızadaki Sınıflar (${stagedList.length} sınıf · ${totalStagedStudents} öğrenci):</strong>
+               <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:5px">
+                 ${stagedList
+                   .map(
+                     (item) =>
+                       `<span class="badge b-soft">${escapeHtml(item.className)} (${item.studentCount}${item.diffSummary && item.diffSummary.missingPreservedCount ? ` · +${item.diffSummary.missingPreservedCount} korunan` : ""})</span>`
+                   )
+                   .join("")}
+               </div>
+               <div class="row-btns" style="margin-top:8px">
+                 <button type="button" class="btn btn-primary" id="ho-push-roster-btn">Hızlı Oku'ya Direkt Aktar</button>
+                 <button type="button" class="btn" id="ho-dl-roster-btn">Liste JSON İndir (v${escapeHtml(Core.ROSTER_BUNDLE_CONTRACT.currentVersion)})</button>
+               </div>
+             </div>`
+          : ""
+      }
+    `;
+
+    shadow.innerHTML = `
+      <style>${styleCss}</style>
+      <section class="panel" aria-label="Hızlı Oku e-Okul Köprüsü">
+        <div class="head">
+          <div>
+            <div class="head-title">⚡ Hızlı Oku ↔ e-Okul (examAddOn v${escapeHtml(Core.VERSION)})</div>
+            <div class="head-sub">${escapeHtml(info.classMeta.shortClassName || info.classMeta.rawLabel || "Not Girişi")} · ${info.studentRowCount} öğr. · Puan JSON v${escapeHtml(Core.SCORE_PACKET_CONTRACT.supportedMajor)}.x</div>
+          </div>
+          <button type="button" class="icon-btn" id="ho-close-btn" title="Simge durumuna küçült">Küçült ▾</button>
+        </div>
+        <div class="tabs" role="tablist">
+          <button type="button" class="tab ${uiState.tab === "scores" ? "active" : ""}" data-tab="scores">1. Not Aktar</button>
+          <button type="button" class="tab ${uiState.tab === "roster" ? "active" : ""}" data-tab="roster">2. Liste Çek (Kayıpsız)</button>
+        </div>
+        <div class="body">
+          <div class="meta-bar">
+            <span class="badge b-sky">${escapeHtml(info.classMeta.shortClassName || "Şube")}</span>
+            ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 28))}</span>` : ""}
+            <span class="badge b-ok">%100 Yerel</span>
+          </div>
+          ${uiState.notice ? `<div class="box ${uiState.noticeTone === "err" ? "err" : uiState.noticeTone === "warn" ? "warn" : "ok"}">${escapeHtml(uiState.notice)}</div>` : ""}
+          ${uiState.tab === "scores" ? scoresTabHtml : rosterTabHtml}
+        </div>
+      </section>
+    `;
+
+    const bind = (id, ev, fn) => {
+      const el = shadow.getElementById(id);
+      if (el) el.addEventListener(ev, fn);
+    };
+
+    bind("ho-close-btn", "click", () => { uiState.open = false; renderDock(); });
+    shadow.querySelectorAll("[data-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        uiState.tab = btn.getAttribute("data-tab") || "scores";
+        uiState.notice = "";
+        renderDock();
+      });
+    });
+    bind("ho-slot-select", "change", (e) => {
+      uiState.slotKey = e.target.value;
+      if (uiState.scorePacketsBySlot[uiState.slotKey]) {
+        uiState.scorePacket = uiState.scorePacketsBySlot[uiState.slotKey];
+      }
+      renderDock();
+    });
+    shadow.querySelectorAll("[data-ho-slot-toggle]").forEach((chk) => {
+      chk.addEventListener("change", () => {
+        const k = chk.getAttribute("data-ho-slot-toggle");
+        if (!k) return;
+        const set = new Set(uiState.selectedPreviewSlots);
+        if (chk.checked) set.add(k);
+        else set.delete(k);
+        uiState.selectedPreviewSlots = Array.from(set);
+        renderDock();
+      });
+    });
+    bind("ho-chk-verify", "change", (e) => {
+      uiState.verifyName = e.target.checked;
+    });
+    bind("ho-chk-skip-filled", "change", (e) => {
+      uiState.skipAlreadyFilled = e.target.checked;
+    });
+    bind("ho-open-slot-btn", "click", () => {
+      const res = Core.activateSlotAndList(document, uiState.slotKey);
+      uiState.notice = res.ok ? res.message : res.error;
+      uiState.noticeTone = res.ok ? "ok" : "err";
+      renderDock();
+    });
+    bind("ho-preview-rows-btn", "click", () => {
+      const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
+      const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
+      const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
+      uiState.lastPreviewResult = Core.renderInlinePreviewRows(
+        document,
+        uiState.scorePacketsBySlot,
+        {
+          selectedSlots: targetSlots,
+          verifyName: uiState.verifyName,
+          skipAlreadyFilled: uiState.skipAlreadyFilled,
+          allowAbsentG: true,
+        }
+      );
+      uiState.notice = uiState.lastPreviewResult.ok ? "" : uiState.lastPreviewResult.error;
+      uiState.noticeTone = uiState.lastPreviewResult.ok ? "ok" : "err";
+      renderDock();
+    });
+    bind("ho-fill-btn", "click", () => {
+      const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
+      const chosen = uiState.selectedPreviewSlots.filter((k) => loadedKeys.includes(k));
+      const targetSlots = chosen.length > 0 ? chosen : loadedKeys.slice(0, 1);
+      if (targetSlots.length === 0) return;
+      uiState.lastFillResult = Core.fillMultipleSlotsIntoPage(
+        document,
+        uiState.scorePacketsBySlot,
+        targetSlots,
+        {
+          verifyName: uiState.verifyName,
+          skipAlreadyFilled: uiState.skipAlreadyFilled,
+          allowAbsentG: true,
+        }
+      );
+      uiState.notice = "";
+      renderDock();
+    });
+    bind("ho-clear-marks-btn", "click", () => {
+      Core.clearPageHighlights(document);
+      Core.clearInlinePreviewRows(document);
+      uiState.lastFillResult = null;
+      uiState.lastPreviewResult = null;
+      uiState.notice = "Satır altı önizlemeler ve vurgular temizlendi.";
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+    bind("ho-upload-json-btn", "click", () => {
+      const fi = shadow.getElementById("ho-score-file");
+      if (fi) fi.click();
+    });
+    bind("ho-score-file", "change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = async () => {
+        try {
+          const parsedRaw = JSON.parse(String(reader.result || "{}"));
+          const targetKey = parsedRaw.targetSlot
+            ? Core.resolveSlotDef(parsedRaw.targetSlot).key
+            : uiState.slotKey;
+          const result = syncPacketIntoSlotMap(parsedRaw, targetKey);
+          if (!result.ok) {
+            uiState.notice = result.error;
+            uiState.noticeTone = "err";
+            renderDock();
+            return;
+          }
+          await storageSet({
+            hoScorePacket: uiState.scorePacket,
+            hoScorePacketsBySlot: uiState.scorePacketsBySlot,
+          });
+          const verTag = `JSON v${result.packet.schemaVersion}`;
+          uiState.notice = result.compatibility.hasWarning
+            ? `${Core.resolveSlotDef(targetKey).label} yüklendi (${result.packet.studentCount} öğr. · ${verTag}). ${result.compatibility.warning}`
+            : `${Core.resolveSlotDef(targetKey).label} puan paketi yüklendi (${result.packet.studentCount} öğr. · ${verTag} ✓).`;
+          uiState.noticeTone = result.compatibility.hasWarning ? "warn" : "ok";
+        } catch (err) {
+          uiState.notice = `JSON okunamadı: ${err.message || err}`;
+          uiState.noticeTone = "err";
+        }
+        renderDock();
+      };
+      reader.readAsText(file, "utf-8");
+    });
+    bind("ho-pull-roster-btn", "click", async () => {
+      const res = await pullAndStoreCurrentClassRoster();
+      uiState.lastRosterResult = res;
+      if (res.ok) {
+        uiState.pulledMap[res.record.classKey] = res.record;
+        uiState.notice = `${res.record.className} listesi kayıpsız olarak hafızaya alındı.`;
+        uiState.noticeTone = "ok";
+      } else {
+        uiState.notice = res.error || "Liste çekilemedi.";
+        uiState.noticeTone = "err";
+      }
+      renderDock();
+    });
+    bind("ho-push-roster-btn", "click", async () => {
+      const payload = Core.createRosterBundlePayload(
+        Object.values(uiState.pulledMap || {}),
+        "push"
+      );
+      await storageSet({ hoPendingRosterPush: payload });
+      uiState.notice = `${payload.classes.length} sınıf listesi açık Hızlı Oku sekmesine iletildi (Liste JSON v${payload.schemaVersion})! Hızlı Oku → 4. e-Okul Aktarım sekmesinden onaylayabilirsiniz.`;
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+    bind("ho-dl-roster-btn", "click", () => {
+      const classes = Object.values(uiState.pulledMap || {});
+      const payload = Core.createRosterBundlePayload(classes, "export");
+      const slug =
+        classes.length === 1
+          ? safeSlug(classes[0].className)
+          : `${classes.length}_Sinif`;
+      triggerJsonDownload(
+        `eokul_ogrenci_listesi_${slug}_v${payload.schemaVersion}.json`,
+        payload
+      );
+      uiState.notice = `Öğrenci listesi JSON v${payload.schemaVersion} olarak indirildi (${classes.length} sınıf).`;
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
+  }
+
+  if (extApi && extApi.storage && extApi.storage.onChanged) {
+    extApi.storage.onChanged.addListener((changes, area) => {
+      if (area !== "local") return;
+      if (changes.hoScorePacketsBySlot && changes.hoScorePacketsBySlot.newValue) {
+        uiState.scorePacketsBySlot = {};
+        for (const [k, pkt] of Object.entries(changes.hoScorePacketsBySlot.newValue)) {
+          syncPacketIntoSlotMap(pkt, k);
+        }
+        renderDock();
+      }
+      if (changes.hoScorePacket) {
+        if (changes.hoScorePacket.newValue) {
+          syncPacketIntoSlotMap(
+            changes.hoScorePacket.newValue,
+            changes.hoScorePacket.newValue.targetSlot
+          );
+        } else {
+          uiState.scorePacket = null;
+        }
+        renderDock();
+      }
+      if (changes.hoPulledRostersByClass) {
+        uiState.pulledMap = changes.hoPulledRostersByClass.newValue || {};
+        renderDock();
+      }
+    });
+  }
+
+  void hydrateFromStorage();
+})();

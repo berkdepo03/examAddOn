@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/berkdepo03/examAddOn/schemas/score-packet.v1.schema.json",
+  "title": "Hızlı Oku e-Okul Score Packet (v1.x)",
+  "description": "Hızlı Oku web uygulamasından examAddOn tarayıcı eklentisine gönderilen versiyonlu sınav puanı paketi sözleşmesi (Major v1: v1.0.0 – v1.1.0).",
+  "type": "object",
+  "required": ["schemaVersion", "targetSlot", "rows"],
+  "properties": {
+    "format": {
+      "const": "hizli-oku.eokul.score-packet",
+      "description": "v1.1.0+ itibarıyla zorunlu format kimliği (v1.0.0 legacy dosyalarda bulunmayabilir)."
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "description": "SemVer veri formatı sürümü (ör. 1.1.0)."
+    },
+    "contractMajor": {
+      "type": "integer",
+      "const": 1
+    },
+    "producer": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "appVersion": { "type": "string" },
+        "channel": { "type": "string" }
+      }
+    },
+    "bridgeProtocolVersion": { "type": "string" },
+    "createdAt": { "type": "string" },
+    "source": { "type": "string" },
+    "examTitle": { "type": "string" },
+    "gradeLevel": { "type": "string" },
+    "branchName": { "type": "string" },
+    "scopeLabel": { "type": "string" },
+    "targetSlot": {
+      "type": "string",
+      "enum": [
+        "yazili_1",
+        "yazili_2",
+        "yazili_3",
+        "proje_1",
+        "proje_2",
+        "proje",
+        "perf_1",
+        "perf_2",
+        "perf_3"
+      ]
+    },
+    "bonusApplied": { "type": "boolean" },
+    "bonusPoints": { "type": "number" },
+    "roundingRule": { "type": "string", "enum": ["round", "ceil", "floor"] },
+    "absentMode": { "type": "string", "enum": ["G", "empty"] },
+    "mergeMakeup": { "type": "boolean" },
+    "studentCount": { "type": "integer", "minimum": 0 },
+    "rows": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["schoolNumber", "fullName"],
+        "properties": {
+          "schoolNumber": { "type": "string" },
+          "fullName": { "type": "string" },
+          "className": { "type": "string" },
+          "rawScore": { "type": ["number", "null"] },
+          "bonusDelta": { "type": "number" },
+          "score": { "type": ["number", "string", "null"] },
+          "status": {
+            "type": "string",
+            "enum": ["SCORED", "ABSENT_G", "MISSING_NO", "SKIP", "MAKEUP", "MAKEUP_MERGED", "OUT_OF_RANGE"]
+          },
+          "sourceNote": { "type": "string" }
+        }
+      }
+    }
+  }
+}

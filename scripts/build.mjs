@@ -1,0 +1,938 @@
+#!/usr/bin/env node
+/**
+ * examAddOn Sıfır Bağımlılıklı Paketleyici (scripts/build.mjs)
+ * - Sürüm tutarlılığını (package.json == manifest.json == shared-eokul-core.js) doğrular.
+ * - dist/examAddOn-vX.Y.Z.zip (Chrome / Edge / Firefox MV3 paketi) üretir.
+ * - dist/hizli-oku-eokul-eklenti-test.html (Tek Dosya Test Laboratuvarı + Bookmarklet + Çevrimdışı ZIP Aracı) üretir.
+ */
+import fs from "node:fs";
+import path from "node:path";
+import vm from "node:vm";
+import { fileURLToPath } from "node:url";
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+const EXT_DIR = path.join(PROJECT_ROOT, "extension");
+const DIST_DIR = path.join(PROJECT_ROOT, "dist");
+
+const EXTENSION_FILES = [
+  "manifest.json",
+  "shared-eokul-core.js",
+  "content-eokul.js",
+  "content-hizlioku.js",
+  "popup.html",
+  "popup.css",
+  "popup.js",
+  "README.txt",
+];
+
+const CRC_TABLE = (() => {
+  const t = new Uint32Array(256);
+  for (let i = 0; i < 256; i++) {
+    let c = i;
+    for (let k = 0; k < 8; k++) {
+      c = (c & 1) !== 0 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    }
+    t[i] = c >>> 0;
+  }
+  return t;
+})();
+
+function crc32Buf(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) {
+    c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  }
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function readExtensionFileMap() {
+  const out = {};
+  for (const name of EXTENSION_FILES) {
+    const full = path.join(EXT_DIR, name);
+    if (!fs.existsSync(full)) {
+      throw new Error(`Eklenti dosyası bulunamadı: ${full}`);
+    }
+    out[name] = fs.readFileSync(full, "utf8");
+  }
+  return out;
+}
+
+function loadCoreMetadata(coreSource) {
+  const sandbox = {};
+  vm.runInNewContext(coreSource, sandbox, { filename: "shared-eokul-core.js" });
+  if (!sandbox.HizliOkuEokulCore) {
+    throw new Error("shared-eokul-core.js HizliOkuEokulCore nesnesini dışa aktarmadı.");
+  }
+  return sandbox.HizliOkuEokulCore.getContractManifest();
+}
+
+function buildZipBuffer(files, rootFolderName) {
+  const localParts = [];
+  const centralParts = [];
+  let offset = 0;
+
+  for (const [name, text] of Object.entries(files)) {
+    const entryName = `${rootFolderName}/${name}`;
+    const nameBuf = Buffer.from(entryName, "utf8");
+    const dataBuf = Buffer.from(text, "utf8");
+    const crc = crc32Buf(dataBuf);
+
+    const localHdr = Buffer.alloc(30);
+    localHdr.writeUInt32LE(0x04034b50, 0);
+    localHdr.writeUInt16LE(20, 4);
+    localHdr.writeUInt16LE(0x0800, 6);
+    localHdr.writeUInt16LE(0, 8);
+    localHdr.writeUInt16LE(0, 10);
+    localHdr.writeUInt16LE(0, 12);
+    localHdr.writeUInt32LE(crc, 14);
+    localHdr.writeUInt32LE(dataBuf.length, 18);
+    localHdr.writeUInt32LE(dataBuf.length, 22);
+    localHdr.writeUInt16LE(nameBuf.length, 26);
+    localHdr.writeUInt16LE(0, 28);
+    localParts.push(localHdr, nameBuf, dataBuf);
+
+    const centralHdr = Buffer.alloc(46);
+    centralHdr.writeUInt32LE(0x02014b50, 0);
+    centralHdr.writeUInt16LE(20, 4);
+    centralHdr.writeUInt16LE(20, 6);
+    centralHdr.writeUInt16LE(0x0800, 8);
+    centralHdr.writeUInt16LE(0, 10);
+    centralHdr.writeUInt16LE(0, 12);
+    centralHdr.writeUInt16LE(0, 14);
+    centralHdr.writeUInt32LE(crc, 16);
+    centralHdr.writeUInt32LE(dataBuf.length, 20);
+    centralHdr.writeUInt32LE(dataBuf.length, 24);
+    centralHdr.writeUInt16LE(nameBuf.length, 28);
+    centralHdr.writeUInt16LE(0, 30);
+    centralHdr.writeUInt16LE(0, 32);
+    centralHdr.writeUInt16LE(0, 34);
+    centralHdr.writeUInt16LE(0, 36);
+    centralHdr.writeUInt32LE(0, 38);
+    centralHdr.writeUInt32LE(offset, 42);
+    centralParts.push(centralHdr, nameBuf);
+
+    offset += localHdr.length + nameBuf.length + dataBuf.length;
+  }
+
+  const centralDir = Buffer.concat(centralParts);
+  const entryCount = Object.keys(files).length;
+  const eocd = Buffer.alloc(22);
+  eocd.writeUInt32LE(0x06054b50, 0);
+  eocd.writeUInt16LE(0, 4);
+  eocd.writeUInt16LE(0, 6);
+  eocd.writeUInt16LE(entryCount, 8);
+  eocd.writeUInt16LE(entryCount, 10);
+  eocd.writeUInt32LE(centralDir.length, 12);
+  eocd.writeUInt32LE(offset, 16);
+  eocd.writeUInt16LE(0, 20);
+
+  return Buffer.concat([...localParts, centralDir, eocd]);
+}
+
+function escapeScriptJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, "\\u003c")
+    .replace(/>/g, "\\u003e")
+    .replace(/&/g, "\\u0026")
+    .replace(/\u2028/g, "\\u2028")
+    .replace(/\u2029/g, "\\u2029");
+}
+
+function buildSingleHtmlTestPage(files, contract) {
+  const coreSource = files["shared-eokul-core.js"];
+  const contentSource = files["content-eokul.js"];
+
+  const bookmarkletSource = `(function(){try{if(document.getElementById('hizli-oku-eokul-dock-host')){var b=document.getElementById('hizli-oku-eokul-dock-host').shadowRoot&&document.getElementById('hizli-oku-eokul-dock-host').shadowRoot.getElementById('ho-open-btn');if(b)b.click();return;}${coreSource}\n${contentSource}}catch(e){console.error('examAddOn hatasi:',e);}})();`;
+
+  const embeddedFilesJson = escapeScriptJson(files);
+  const bookmarkletHrefJson = escapeScriptJson(
+    "javascript:" + encodeURIComponent(bookmarkletSource)
+  );
+  const coreSourceSafe = coreSource.replace(/<\/script>/gi, "<\\/script>");
+  const version = contract.extensionVersion;
+  const scoreVer = contract.scorePacket.maxKnownVersion;
+  const rosterVer = contract.rosterBundle.version;
+
+  return `<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>examAddOn v${version} — Hızlı Oku ↔ e-Okul Tek Dosya Test &amp; Yer İmi Aracı</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: #f1f5f9;
+      color: #0f172a;
+      font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      font-size: 13px;
+      line-height: 1.45;
+    }
+    .topbar {
+      background: #0369a1;
+      color: #ffffff;
+      padding: 12px 18px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      border-bottom: 3px solid #075985;
+    }
+    .topbar h1 { margin: 0; font-size: 16px; font-weight: 900; }
+    .topbar p { margin: 2px 0 0; font-size: 12px; color: #e0f2fe; }
+    .top-badges { display: flex; flex-wrap: wrap; gap: 6px; }
+    .top-pill {
+      padding: 4px 9px; border-radius: 999px;
+      background: #ffffff; color: #0f172a;
+      font-size: 11px; font-weight: 800;
+    }
+    .wrap { max-width: 1240px; margin: 0 auto; padding: 14px; }
+    .nav-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 12px; }
+    .nav-tab {
+      padding: 8px 14px; border-radius: 9px;
+      border: 1px solid #94a3b8; background: #ffffff; color: #0f172a;
+      font-size: 12.5px; font-weight: 800; cursor: pointer;
+    }
+    .nav-tab:hover { background: #e2e8f0; }
+    .nav-tab.active { background: #0369a1; border-color: #075985; color: #ffffff; }
+    .pane.hidden { display: none; }
+    .grid-2 {
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(320px, 0.95fr);
+      gap: 14px;
+      align-items: start;
+    }
+    @media (max-width: 960px) { .grid-2 { grid-template-columns: 1fr; } }
+    .card {
+      background: #ffffff; border: 1px solid #cbd5e1; border-radius: 12px;
+      padding: 13px; box-shadow: 0 2px 8px rgba(15, 23, 42, 0.06);
+    }
+    .card h2 { margin: 0 0 6px; font-size: 14.5px; font-weight: 900; color: #0f172a; }
+    .card h3 { margin: 0 0 6px; font-size: 13px; font-weight: 800; color: #0f172a; }
+    .muted { color: #475569; font-size: 12px; }
+    .box {
+      padding: 9px 11px; border-radius: 8px; border: 1px solid #cbd5e1;
+      background: #f8fafc; color: #0f172a; font-size: 12px; margin-top: 8px;
+    }
+    .box.ok { background: #ecfdf5; border-color: #34d399; color: #064e3b; }
+    .box.warn { background: #fffbeb; border-color: #f59e0b; color: #78350f; }
+    .box.err { background: #fff1f2; border-color: #fb7185; color: #881337; }
+    .btn-row { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 8px; }
+    .btn {
+      display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+      padding: 7px 12px; border-radius: 8px; border: 1px solid #64748b;
+      background: #ffffff; color: #0f172a; font-size: 12px; font-weight: 800;
+      cursor: pointer; text-decoration: none;
+    }
+    .btn:hover:not(:disabled) { background: #e2e8f0; }
+    .btn-sky { background: #0369a1; border-color: #075985; color: #ffffff; }
+    .btn-sky:hover:not(:disabled) { background: #075985; }
+    .btn-ok { background: #047857; border-color: #065f46; color: #ffffff; }
+    .btn-ok:hover:not(:disabled) { background: #065f46; }
+    .btn-amber { background: #b45309; border-color: #92400e; color: #ffffff; }
+    .btn-amber:hover:not(:disabled) { background: #92400e; }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    select, input[type="text"], textarea {
+      border: 1px solid #64748b; border-radius: 7px; padding: 6px 8px;
+      background: #ffffff; color: #0f172a; font-size: 12px; font-weight: 700;
+    }
+    label.field { display: flex; flex-direction: column; gap: 3px; font-size: 11.5px; font-weight: 800; color: #1e293b; margin-top: 8px; }
+    label.chk { display: flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 700; color: #0f172a; margin-top: 6px; cursor: pointer; }
+    .eokul-sim-bar {
+      display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+      padding: 8px; border-radius: 8px; background: #e0f2fe; border: 1px solid #7dd3fc; margin: 8px 0;
+    }
+    .eokul-sim-checks {
+      display: flex; flex-wrap: wrap; gap: 8px; align-items: center;
+      padding: 7px 9px; border-radius: 8px; background: #f8fafc; border: 1px solid #cbd5e1;
+      margin-bottom: 8px; font-size: 11.5px; font-weight: 700;
+    }
+    table.eokul-tbl { width: 100%; border-collapse: collapse; font-size: 12px; }
+    table.eokul-tbl td, table.eokul-tbl th { border: 1px solid #cbd5e1; padding: 5px 6px; }
+    table.eokul-tbl .frmListBaslik { background: #e2e8f0; color: #0f172a; font-weight: 800; text-align: center; }
+    .score-inp {
+      width: 48px; text-align: center; padding: 3px 4px;
+      border: 1px solid #475569; border-radius: 4px; font-weight: 800; font-family: ui-monospace, monospace;
+    }
+    .toolbar-save {
+      display: inline-flex; align-items: center; gap: 5px; padding: 5px 10px;
+      border-radius: 6px; background: #ffffff; border: 1px solid #64748b;
+      font-size: 11.5px; font-weight: 800; color: #0f172a;
+    }
+    .badge { display: inline-block; padding: 2px 6px; border-radius: 5px; font-size: 10.5px; font-weight: 800; }
+    .b-ok { background: #047857; color: #ffffff; }
+    .b-warn { background: #b45309; color: #ffffff; }
+    .b-err { background: #be123c; color: #ffffff; }
+    .b-sky { background: #0369a1; color: #ffffff; }
+    .b-soft { background: #e2e8f0; color: #0f172a; }
+    .iframe-host { width: 100%; height: 520px; border: 2px solid #0369a1; border-radius: 10px; background: #ffffff; margin-top: 8px; }
+    .bookmarklet-pill {
+      display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 999px;
+      background: #047857; border: 2px solid #065f46; color: #ffffff; font-size: 13.5px;
+      font-weight: 900; text-decoration: none; cursor: grab; box-shadow: 0 4px 12px rgba(4, 120, 87, 0.28);
+    }
+    .bookmarklet-pill:hover { background: #065f46; }
+    .list-scroll { max-height: 180px; overflow-y: auto; border: 1px solid #cbd5e1; border-radius: 8px; background: #ffffff; margin-top: 8px; }
+    .list-row { padding: 6px 8px; border-bottom: 1px solid #e2e8f0; font-size: 11.5px; }
+    .list-row:last-child { border-bottom: 0; }
+    code { background: #e2e8f0; color: #0f172a; padding: 1px 5px; border-radius: 4px; font-family: ui-monospace, monospace; font-size: 11.5px; }
+    .hidden { display: none !important; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>⚡ examAddOn v${version} — Hızlı Oku ↔ e-Okul Tek Dosya Test &amp; Yer İmi Aracı</h1>
+      <p>Bağımsız Eklenti Deposu (berkdepo03/examAddOn) · %100 Yerel · Versiyonlu JSON Sözleşmesi</p>
+    </div>
+    <div class="top-badges">
+      <span class="top-pill">Eklenti v${version}</span>
+      <span class="top-pill">Puan JSON v${contract.scorePacket.minVersion}–v${scoreVer}</span>
+      <span class="top-pill">Liste JSON v${rosterVer}</span>
+    </div>
+  </header>
+
+  <div class="wrap">
+    <nav class="nav-tabs" role="tablist">
+      <button type="button" class="nav-tab active" data-main-tab="lab">1. Canlı Test Laboratuvarı (Örnek + Kendi e-Okul HTML Dosyan)</button>
+      <button type="button" class="nav-tab" data-main-tab="bookmarklet">2. Kurulumsuz Yer İmi Aracı (Bookmarklet · Chrome &amp; Firefox)</button>
+      <button type="button" class="nav-tab" data-main-tab="install">3. Gerçek Chrome &amp; Firefox Eklentisi İndir (.zip)</button>
+    </nav>
+
+    <section id="pane-lab" class="pane">
+      <div class="grid-2">
+        <div class="card">
+          <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px">
+            <div>
+              <h2 id="target-heading">e-Okul Ders Notu Girişi (IOK10007.aspx Örnek Test Alanı)</h2>
+              <div class="muted" id="target-subtitle">Tamamen kurgusal örnek verilerdir. Kendi kaydettiğiniz gerçek e-Okul HTML dosyasını yerelde yükleyip test edebilirsiniz.</div>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:6px">
+              <button type="button" class="btn btn-sky" id="btn-load-real-html">📄 Kaydettiğim e-Okul HTML Dosyasını Yükle</button>
+              <button type="button" class="btn hidden" id="btn-back-sandbox">↩ Örnek Teste Dön</button>
+              <input type="file" id="input-real-html" accept=".html,.htm" class="hidden" />
+            </div>
+          </div>
+
+          <div id="sandbox-container">
+            <div class="eokul-sim-bar">
+              <label style="font-weight:800;font-size:11.5px">Sınıf / Şube:
+                <select id="ddlSinifiSubesi">
+                  <option value="demo-6e" selected>6. Sınıf / E Şubesi</option>
+                  <option value="demo-5o">5. Sınıf / O Şubesi</option>
+                </select>
+              </label>
+              <label style="font-weight:800;font-size:11.5px">Ders:
+                <select id="ddlDersler">
+                  <option value="609" selected>BİLİŞİM TEKNOLOJİLERİ VE YAZILIM</option>
+                </select>
+              </label>
+              <span id="IOMToolbarActive1_kaydet_b" class="toolbar-save" title="Eklenti bu düğmeye ASLA otomatik basmaz; yalnızca vurgular.">💾 Kaydet (Manuel)</span>
+            </div>
+
+            <div class="eokul-sim-checks">
+              <span>Not Sütunlarını Aç:</span>
+              <label><input type="checkbox" id="chkS1" checked /> 1. Sınav</label>
+              <label><input type="checkbox" id="chkS2" /> 2. Sınav</label>
+              <label><input type="checkbox" id="chkPRJ1" /> 1. Proje</label>
+              <label><input type="checkbox" id="chkPRF1" /> 1. Ders Et.Kat.</label>
+              <button type="button" id="btnListele" class="btn btn-sky" style="padding:4px 10px">Listele</button>
+              <button type="button" id="btn-sim-student-change" class="btn btn-amber" style="padding:4px 10px">🧪 Nakil / Yeni Öğrenci Simüle Et</button>
+            </div>
+
+            <div style="overflow-x:auto">
+              <table id="dgListem" class="eokul-tbl">
+                <tbody></tbody>
+              </table>
+            </div>
+          </div>
+
+          <div id="real-html-container" class="hidden">
+            <div class="box ok" id="real-html-status"></div>
+            <iframe id="real-html-iframe" class="iframe-host" title="Yerel e-Okul HTML Önizlemesi"></iframe>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>⚡ examAddOn v${version} Kontrol Paneli</h2>
+          <div class="muted">Gerçek Chrome/Firefox eklentisiyle birebir aynı <code>shared-eokul-core.js</code> ve versiyonlu JSON sözleşmesi ayrıştırıcısını çalıştırır.</div>
+
+          <div class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
+            <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">1. Not Girişi</button>
+            <button type="button" class="nav-tab" data-ext-tab="roster" style="padding:6px 10px;font-size:12px">2. Liste Çek (Kayıpsız)</button>
+          </div>
+
+          <div id="ext-pane-scores">
+            <div id="lab-score-pkt-box" class="box ok"></div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sky" id="btn-lab-upload-scores">📂 Hızlı Oku Puan JSON Yükle</button>
+              <button type="button" class="btn" id="btn-lab-sample-scores">Örnek 1. Sınav</button>
+              <button type="button" class="btn" id="btn-lab-add-s2">+ Örnek 2. Sınav Ekle</button>
+              <input type="file" id="input-lab-scores" accept=".json,application/json" class="hidden" />
+            </div>
+
+            <label class="field">
+              <span>Aktif / Yeni Yüklenecek Veri Türü</span>
+              <select id="lab-slot-select">
+                <option value="yazili_1">1. Sınav (chkS1)</option>
+                <option value="yazili_2">2. Sınav (chkS2)</option>
+                <option value="yazili_3">3. Sınav (chkS3)</option>
+                <option value="proje_1">1. Proje (chkPRJ1)</option>
+                <option value="proje_2">2. Proje (chkPRJ2)</option>
+                <option value="perf_1">1. Ders Et.Kat. (chkPRF1)</option>
+                <option value="perf_2">2. Ders Et.Kat. (chkPRF2)</option>
+                <option value="perf_3">3. Ders Et.Kat. (chkPRF3)</option>
+              </select>
+            </label>
+
+            <div id="lab-loaded-slots-box" class="box">
+              <div style="font-size:11px;font-weight:800;margin-bottom:4px">Sayfada Satır Altında Gösterilecek / Aktarılacak Veri Türleri:</div>
+              <div id="lab-loaded-slots-chips" style="display:flex;flex-wrap:wrap;gap:6px"></div>
+            </div>
+
+            <label class="chk"><input type="checkbox" id="lab-chk-verify" checked /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
+            <label class="chk"><input type="checkbox" id="lab-chk-skip-filled" checked /> Dolu not kutularının üzerine yazma (Mevcut notu koru)</label>
+            <label class="chk"><input type="checkbox" id="lab-chk-mismatch-test" /> Test: 3. öğrencide isim uyuşmazlığı simüle et</label>
+
+            <div class="btn-row">
+              <button type="button" class="btn btn-sky" id="btn-lab-preview-rows">👁 Satır Altında Göster</button>
+              <button type="button" class="btn btn-ok" id="btn-lab-fill">⬆ Seçili Veriyi Kutulara Aktar</button>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-amber hidden" id="btn-lab-activate-slot">Kutuyu İşaretle &amp; Listele</button>
+              <button type="button" class="btn" id="btn-lab-clear">✕ Önizleme &amp; Vurguları Temizle</button>
+            </div>
+            <div id="lab-fill-output" class="box hidden"></div>
+          </div>
+
+          <div id="ext-pane-roster" class="hidden">
+            <div class="box">
+              <strong>Kayıpsız Koruma Kuralı:</strong> Yeni çekilen e-Okul listesinde eksik olan öğrenciler <strong>ASLA silinmez</strong>; pasif uyarı + açıklama notu ile korunarak Hızlı Oku'ya aktarılır (<code>Liste JSON v${rosterVer}</code>).
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn btn-sky" id="btn-lab-pull-roster">⬇ Bu Sayfadan Öğrenci Listesini Çek</button>
+            </div>
+            <div id="lab-roster-diff" class="box hidden"></div>
+            <div id="lab-roster-missing-list" class="list-scroll hidden"></div>
+            <div id="lab-roster-export-row" class="btn-row hidden">
+              <button type="button" class="btn btn-ok" id="btn-lab-dl-roster">💾 Hızlı Oku İçin Liste JSON İndir (v${rosterVer})</button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="pane-bookmarklet" class="pane hidden">
+      <div class="card">
+        <h2>2. Kurulumsuz Yer İmi Aracı (Bookmarklet — Chrome, Edge &amp; Firefox)</h2>
+        <p class="muted">Tarayıcıda geliştirici modu açmadan doğrudan gerçek <code>e-okul.meb.gov.tr</code> sayfasında veya kaydettiğiniz yerel <code>.html</code> dosyasında yüzen examAddOn panelini açmak için aşağıdaki yeşil düğmeyi yer imleri çubuğunuza sürükleyin:</p>
+        <div style="margin:14px 0;display:flex;flex-wrap:wrap;align-items:center;gap:12px">
+          <a id="bookmarklet-link" class="bookmarklet-pill" href="#">⚡ examAddOn v${version}</a>
+          <button type="button" class="btn" id="btn-copy-bookmarklet">📋 Yer İmi Kodunu Kopyala</button>
+        </div>
+        <div id="bookmarklet-copy-msg" class="box ok hidden"></div>
+      </div>
+    </section>
+
+    <section id="pane-install" class="pane hidden">
+      <div class="card">
+        <h2>3. Gerçek Chrome, Edge ve Firefox Tarayıcı Eklentisi (.zip)</h2>
+        <p class="muted">examAddOn v${version} Manifest V3 eklentisini çevrimdışı olarak aşağıdan paketleyip indirebilirsiniz:</p>
+        <div class="btn-row" style="margin:12px 0">
+          <button type="button" class="btn btn-ok" id="btn-build-zip-offline" style="padding:10px 16px;font-size:13px">📦 examAddOn v${version} Eklentisini İndir (.zip)</button>
+        </div>
+        <div id="zip-status-msg" class="box ok hidden"></div>
+      </div>
+    </section>
+  </div>
+
+  <script>${coreSourceSafe}</script>
+  <script>
+  (function initSingleHtmlLab() {
+    "use strict";
+    const Core = window.HizliOkuEokulCore;
+    const EMBEDDED_EXT_FILES = ${embeddedFilesJson};
+    const BOOKMARKLET_HREF = ${bookmarkletHrefJson};
+
+    const SANDBOX_ROSTERS = {
+      "demo-6e": [
+        { no: "101", name: "ÖRNEK ÖĞRENCİ BİR", s1: "", s2: "" },
+        { no: "102", name: "ÖRNEK ÖĞRENCİ İKİ", s1: "85", s2: "" },
+        { no: "103", name: "ÖRNEK ÖĞRENCİ ÜÇ", s1: "", s2: "" },
+        { no: "104", name: "ÖRNEK ÖĞRENCİ DÖRT", s1: "", s2: "" },
+        { no: "105", name: "ÖRNEK ÖĞRENCİ BEŞ", s1: "", s2: "" },
+        { no: "106", name: "ÖRNEK ÖĞRENCİ ALTI", s1: "", s2: "" }
+      ],
+      "demo-5o": [
+        { no: "201", name: "DENEME ÖĞRENCİ A", s1: "", s2: "" },
+        { no: "202", name: "DENEME ÖĞRENCİ B", s1: "", s2: "" },
+        { no: "203", name: "DENEME ÖĞRENCİ C", s1: "", s2: "" },
+        { no: "204", name: "DENEME ÖĞRENCİ D", s1: "", s2: "" }
+      ]
+    };
+
+    function buildDefaultSampleScorePacket() {
+      return Core.parseScorePacketByVersion({
+        format: Core.SCORE_PACKET_CONTRACT.format,
+        schemaVersion: Core.SCORE_PACKET_CONTRACT.maxKnownVersion,
+        contractMajor: Core.SCORE_PACKET_CONTRACT.supportedMajor,
+        producer: { name: "Hızlı Oku", appVersion: "2.22.2", channel: "sample-test" },
+        source: "Hızlı Oku (Örnek Test Paketi)",
+        examTitle: "1. Dönem 1. Yazılı (Örnek)",
+        scopeLabel: "6-E",
+        targetSlot: "yazili_1",
+        studentCount: 6,
+        rows: [
+          { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", className: "6-E", score: 90, status: "SCORED" },
+          { schoolNumber: "102", fullName: "ÖRNEK ÖĞRENCİ İKİ", className: "6-E", score: 75, status: "SCORED" },
+          { schoolNumber: "103", fullName: "ÖRNEK ÖĞRENCİ ÜÇ", className: "6-E", score: 65, status: "SCORED" },
+          { schoolNumber: "104", fullName: "ÖRNEK ÖĞRENCİ DÖRT", className: "6-E", score: null, status: "ABSENT_G" },
+          { schoolNumber: "105", fullName: "ÖRNEK ÖĞRENCİ BEŞ", className: "6-E", score: 100, status: "SCORED" },
+          { schoolNumber: "106", fullName: "ÖRNEK ÖĞRENCİ ALTI", className: "6-E", score: 55, status: "SCORED" }
+        ]
+      }).packet;
+    }
+
+    function buildDefaultSampleScorePacket2() {
+      return Core.parseScorePacketByVersion({
+        format: Core.SCORE_PACKET_CONTRACT.format,
+        schemaVersion: Core.SCORE_PACKET_CONTRACT.maxKnownVersion,
+        contractMajor: Core.SCORE_PACKET_CONTRACT.supportedMajor,
+        producer: { name: "Hızlı Oku", appVersion: "2.22.2", channel: "sample-test" },
+        source: "Hızlı Oku (Örnek 2. Sınav Paketi)",
+        examTitle: "1. Dönem 2. Yazılı (Örnek)",
+        scopeLabel: "6-E",
+        targetSlot: "yazili_2",
+        studentCount: 6,
+        rows: [
+          { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", className: "6-E", score: 95, status: "SCORED", sourceNote: "+5 Ek" },
+          { schoolNumber: "102", fullName: "ÖRNEK ÖĞRENCİ İKİ", className: "6-E", score: 88, status: "SCORED", sourceNote: "Onaylı" },
+          { schoolNumber: "103", fullName: "ÖRNEK ÖĞRENCİ ÜÇ", className: "6-E", score: 72, status: "SCORED", sourceNote: "Onaylı" },
+          { schoolNumber: "104", fullName: "ÖRNEK ÖĞRENCİ DÖRT", className: "6-E", score: 80, status: "SCORED", sourceNote: "Telafi" },
+          { schoolNumber: "105", fullName: "ÖRNEK ÖĞRENCİ BEŞ", className: "6-E", score: 96, status: "SCORED", sourceNote: "Onaylı" },
+          { schoolNumber: "106", fullName: "ÖRNEK ÖĞRENCİ ALTI", className: "6-E", score: 70, status: "SCORED", sourceNote: "+10 Ek" }
+        ]
+      }).packet;
+    }
+
+    const labState = {
+      mode: "sandbox",
+      scorePacketsBySlot: { yazili_1: buildDefaultSampleScorePacket() },
+      selectedSlots: ["yazili_1"],
+      rosterSnapshotsByClass: {},
+      lastPulledRecord: null,
+      sandboxMutationApplied: false,
+    };
+
+    function getSelectedLabSlots() {
+      const loaded = Object.keys(labState.scorePacketsBySlot);
+      const chosen = labState.selectedSlots.filter((k) => loaded.includes(k));
+      return chosen.length > 0 ? chosen : loaded.slice(0, 1);
+    }
+
+    const $ = (id) => document.getElementById(id);
+    function getTargetDocument() {
+      if (labState.mode === "real_html") {
+        const ifr = $("real-html-iframe");
+        return ifr && ifr.contentDocument ? ifr.contentDocument : document;
+      }
+      return document;
+    }
+    function escapeHtml(s) {
+      return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+    }
+
+    function renderSandboxTable() {
+      const selVal = $("ddlSinifiSubesi").value || "demo-6e";
+      const rows = SANDBOX_ROSTERS[selVal] || SANDBOX_ROSTERS["demo-6e"];
+      const openS1 = $("chkS1").checked;
+      const openS2 = $("chkS2").checked;
+      const openPrj1 = $("chkPRJ1").checked;
+      const openPrf1 = $("chkPRF1").checked;
+      const tbody = document.querySelector("#dgListem tbody");
+      const headerHtml = \`<tr><td class="frmListBaslik">Okul No</td><td class="frmListBaslik">Adı Soyadı</td><td class="frmListBaslik">1.Sınav</td><td class="frmListBaslik">2.Sınav</td><td class="frmListBaslik">1.Proje</td><td class="frmListBaslik">1.Ders Et.Kat.</td></tr>\`;
+      const bodyHtml = rows.map((r, idx) => \`<tr>
+        <td>\${escapeHtml(r.no)}</td>
+        <td>\${escapeHtml(r.name)}</td>
+        <td class="dataGridActive" align="center"><table><tbody><tr><td>\${openS1 ? \`<input type="text" id="dgListem_txtY1_\${idx}" class="score-inp" value="\${escapeHtml(r.s1)}" />\` : \`<span id="dgListem_lblY1_\${idx}">\${escapeHtml(r.s1)}</span>\`}</td></tr></tbody></table></td>
+        <td class="dataGridActive" align="center"><table><tbody><tr><td>\${openS2 ? \`<input type="text" id="dgListem_txtY2_\${idx}" class="score-inp" value="\${escapeHtml(r.s2)}" />\` : \`<span id="dgListem_lblY2_\${idx}">\${escapeHtml(r.s2)}</span>\`}</td></tr></tbody></table></td>
+        <td class="dataGridActive" align="center">\${openPrj1 ? \`<input type="text" id="dgListem_txtPRJ1_\${idx}" class="score-inp" value="" />\` : \`<span id="dgListem_lblPRJ1_\${idx}"></span>\`}</td>
+        <td class="dataGridActive" align="center">\${openPrf1 ? \`<input type="text" id="dgListem_txtPRF1_\${idx}" class="score-inp" value="" />\` : \`<span id="dgListem_lblPRF1_\${idx}"></span>\`}</td>
+      </tr>\`).join("");
+      tbody.innerHTML = headerHtml + bodyHtml;
+    }
+
+    function renderScorePacketSummary() {
+      const loaded = Object.keys(labState.scorePacketsBySlot);
+      const chosen = getSelectedLabSlots();
+      const firstP = labState.scorePacketsBySlot[chosen[0] || loaded[0]];
+      $("lab-score-pkt-box").innerHTML = firstP
+        ? \`<strong>Yüklü Puan Paketi (\${loaded.length} sütun):</strong> \${escapeHtml(firstP.examTitle || "Sınav")} · \${escapeHtml(firstP.scopeLabel || "")} (\${(firstP.rows || []).length} öğrenci) <span class="badge b-ok">JSON v\${escapeHtml(firstP.schemaVersion || "?")}</span>\`
+        : "Henüz puan paketi yüklenmedi.";
+
+      const chipsEl = $("lab-loaded-slots-chips");
+      chipsEl.innerHTML = loaded.map((k) => {
+        const def = Core.resolveSlotDef(k);
+        const p = labState.scorePacketsBySlot[k];
+        const checked = chosen.includes(k);
+        return \`<label style="display:inline-flex;align-items:center;gap:4px;padding:3px 7px;border-radius:6px;border:1px solid \${checked ? "#0369a1" : "#94a3b8"};background:\${checked ? "#e0f2fe" : "#ffffff"};color:#0f172a;font-size:11px;font-weight:800;cursor:pointer"><input type="checkbox" data-lab-slot-chk="\${k}" \${checked ? "checked" : ""} /> \${escapeHtml(def.label)} (\${(p.rows || []).length}) · v\${escapeHtml(p.schemaVersion || "?")}</label>\`;
+      }).join("");
+      chipsEl.querySelectorAll("[data-lab-slot-chk]").forEach((chk) => {
+        chk.addEventListener("change", () => {
+          const k = chk.getAttribute("data-lab-slot-chk");
+          const set = new Set(labState.selectedSlots);
+          if (chk.checked) set.add(k); else set.delete(k);
+          labState.selectedSlots = Array.from(set);
+          renderScorePacketSummary();
+        });
+      });
+      $("btn-lab-fill").textContent = chosen.length > 1
+        ? \`⬆ Tüm Seçili Sütunları Aktar (\${chosen.length})\`
+        : "⬆ Seçili Veriyi Kutulara Aktar";
+    }
+
+    document.querySelectorAll("[data-main-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.getAttribute("data-main-tab");
+        document.querySelectorAll("[data-main-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+        ["lab", "bookmarklet", "install"].forEach((id) => $("pane-" + id).classList.toggle("hidden", id !== t));
+      });
+    });
+
+    document.querySelectorAll("[data-ext-tab]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const t = btn.getAttribute("data-ext-tab");
+        document.querySelectorAll("[data-ext-tab]").forEach((b) => b.classList.toggle("active", b === btn));
+        $("ext-pane-scores").classList.toggle("hidden", t !== "scores");
+        $("ext-pane-roster").classList.toggle("hidden", t !== "roster");
+      });
+    });
+
+    $("ddlSinifiSubesi").addEventListener("change", renderSandboxTable);
+    $("btnListele").addEventListener("click", renderSandboxTable);
+    $("btn-sim-student-change").addEventListener("click", () => {
+      const selVal = $("ddlSinifiSubesi").value || "demo-6e";
+      const list = SANDBOX_ROSTERS[selVal];
+      if (!list) return;
+      if (!labState.sandboxMutationApplied) {
+        list.splice(list.length - 1, 1);
+        list.push({ no: "199", name: "YENİ NAKİL ÖĞRENCİ", s1: "", s2: "" });
+        labState.sandboxMutationApplied = true;
+        $("btn-sim-student-change").textContent = "↺ Örnek Listeyi Eski Haline Al";
+      } else {
+        SANDBOX_ROSTERS["demo-6e"] = [
+          { no: "101", name: "ÖRNEK ÖĞRENCİ BİR", s1: "", s2: "" },
+          { no: "102", name: "ÖRNEK ÖĞRENCİ İKİ", s1: "85", s2: "" },
+          { no: "103", name: "ÖRNEK ÖĞRENCİ ÜÇ", s1: "", s2: "" },
+          { no: "104", name: "ÖRNEK ÖĞRENCİ DÖRT", s1: "", s2: "" },
+          { no: "105", name: "ÖRNEK ÖĞRENCİ BEŞ", s1: "", s2: "" },
+          { no: "106", name: "ÖRNEK ÖĞRENCİ ALTI", s1: "", s2: "" }
+        ];
+        labState.sandboxMutationApplied = false;
+        $("btn-sim-student-change").textContent = "🧪 Nakil / Yeni Öğrenci Simüle Et";
+      }
+      renderSandboxTable();
+    });
+
+    $("btn-load-real-html").addEventListener("click", () => $("input-real-html").click());
+    $("input-real-html").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        labState.mode = "real_html";
+        $("sandbox-container").classList.add("hidden");
+        $("real-html-container").classList.remove("hidden");
+        $("btn-back-sandbox").classList.remove("hidden");
+        $("target-heading").textContent = "Yüklü Gerçek e-Okul HTML Dosyası (Yerel Tarayıcı İçi)";
+        const ifr = $("real-html-iframe");
+        ifr.onload = () => {
+          const info = Core.detectEokulPage(ifr.contentDocument);
+          $("real-html-status").innerHTML = info.hasTable
+            ? \`<strong>Gerçek e-Okul Tablosu Algılandı ✓</strong> · Sınıf: <strong>\${escapeHtml(info.classMeta.shortClassName || info.classMeta.rawLabel)}</strong> · Öğrenci: <strong>\${info.studentRowCount}</strong>\`
+            : "HTML yüklendi ancak #dgListem not tablosu tespit edilemedi.";
+        };
+        ifr.srcdoc = String(reader.result || "");
+      };
+      reader.readAsText(file, "utf-8");
+    });
+
+    $("btn-back-sandbox").addEventListener("click", () => {
+      labState.mode = "sandbox";
+      $("real-html-container").classList.add("hidden");
+      $("sandbox-container").classList.remove("hidden");
+      $("btn-back-sandbox").classList.add("hidden");
+      $("target-heading").textContent = "e-Okul Ders Notu Girişi (IOK10007.aspx Örnek Test Alanı)";
+    });
+
+    $("btn-lab-upload-scores").addEventListener("click", () => $("input-lab-scores").click());
+    $("input-lab-scores").addEventListener("change", (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const out = $("lab-fill-output");
+        out.classList.remove("hidden");
+        const parsedRes = Core.parseScorePacketByVersion(String(reader.result || "{}"), {
+          fallbackSlot: $("lab-slot-select").value || "yazili_1",
+        });
+        if (!parsedRes.ok) {
+          out.className = "box err";
+          out.textContent = parsedRes.error;
+          return;
+        }
+        const sk = parsedRes.packet.targetSlot;
+        labState.scorePacketsBySlot[sk] = parsedRes.packet;
+        if (!labState.selectedSlots.includes(sk)) labState.selectedSlots.push(sk);
+        $("lab-slot-select").value = sk;
+        renderScorePacketSummary();
+        out.className = parsedRes.compatibility.hasWarning ? "box warn" : "box ok";
+        out.textContent = parsedRes.compatibility.hasWarning
+          ? \`\${Core.resolveSlotDef(sk).label} yüklendi (\${parsedRes.packet.studentCount} öğr. · JSON v\${parsedRes.packet.schemaVersion}). \${parsedRes.compatibility.warning}\`
+          : \`\${Core.resolveSlotDef(sk).label} puan paketi yüklendi (\${parsedRes.packet.studentCount} öğr. · JSON v\${parsedRes.packet.schemaVersion} ✓).\`;
+      };
+      reader.readAsText(file, "utf-8");
+    });
+
+    $("btn-lab-sample-scores").addEventListener("click", () => {
+      labState.scorePacketsBySlot = { yazili_1: buildDefaultSampleScorePacket() };
+      labState.selectedSlots = ["yazili_1"];
+      $("lab-slot-select").value = "yazili_1";
+      renderScorePacketSummary();
+    });
+    $("btn-lab-add-s2").addEventListener("click", () => {
+      labState.scorePacketsBySlot.yazili_2 = buildDefaultSampleScorePacket2();
+      if (!labState.selectedSlots.includes("yazili_2")) labState.selectedSlots.push("yazili_2");
+      renderScorePacketSummary();
+    });
+
+    function buildEffectiveLabPackets() {
+      const cloned = JSON.parse(JSON.stringify(labState.scorePacketsBySlot));
+      if ($("lab-chk-mismatch-test").checked) {
+        const firstKey = getSelectedLabSlots()[0];
+        if (firstKey && cloned[firstKey] && cloned[firstKey].rows && cloned[firstKey].rows[2]) {
+          cloned[firstKey].rows[2].fullName = "UYUŞMAYAN TEST ÖĞRENCİSİ";
+        }
+      }
+      return cloned;
+    }
+
+    $("btn-lab-preview-rows").addEventListener("click", () => {
+      const targetDoc = getTargetDocument();
+      const chosen = getSelectedLabSlots();
+      const res = Core.renderInlinePreviewRows(targetDoc, buildEffectiveLabPackets(), {
+        selectedSlots: chosen,
+        verifyName: $("lab-chk-verify").checked,
+        skipAlreadyFilled: $("lab-chk-skip-filled").checked,
+        allowAbsentG: true,
+      });
+      const out = $("lab-fill-output");
+      out.classList.remove("hidden");
+      if (!res.ok) { out.className = "box err"; out.textContent = res.error; return; }
+      out.className = "box ok";
+      out.innerHTML = \`<strong>Satır Altı Önizleme Eklendi ✓ (\${escapeHtml(res.selectedSlotLabels.join(", "))}):</strong> \${res.insertedRows} satır eklendi · Eşleşen: <strong>\${res.matchedStudents}</strong> · G: <strong>\${res.absentStudents}</strong> · Uyuşmazlık: <strong>\${res.mismatchStudents}</strong>\`;
+    });
+
+    $("btn-lab-fill").addEventListener("click", () => {
+      const targetDoc = getTargetDocument();
+      const chosen = getSelectedLabSlots();
+      const res = Core.fillMultipleSlotsIntoPage(targetDoc, buildEffectiveLabPackets(), chosen, {
+        verifyName: $("lab-chk-verify").checked,
+        skipAlreadyFilled: $("lab-chk-skip-filled").checked,
+        allowAbsentG: true,
+      });
+      const out = $("lab-fill-output");
+      out.classList.remove("hidden");
+      $("btn-lab-activate-slot").classList.toggle("hidden", !res.needsCheckboxActivation);
+      if (!res.ok) { out.className = "box warn"; out.textContent = res.error; return; }
+      out.className = "box " + (res.totalMismatch > 0 ? "err" : "ok");
+      out.innerHTML = \`<strong>Sonuç (\${chosen.map((k) => Core.resolveSlotDef(k).label).join(", ")}):</strong> Doldurulan: <strong>\${res.totalFilled}</strong> · G: <strong>\${res.totalAbsent}</strong> · Dolu Korunan: <strong>\${res.totalSkippedFilled}</strong> · İsim Uyuşmazlığı: <strong>\${res.totalMismatch}</strong>\`;
+    });
+
+    $("btn-lab-activate-slot").addEventListener("click", () => {
+      const targetDoc = getTargetDocument();
+      const chosen = getSelectedLabSlots();
+      const res = Core.activateSlotAndList(targetDoc, chosen[0] || $("lab-slot-select").value);
+      $("btn-lab-activate-slot").classList.add("hidden");
+      const out = $("lab-fill-output");
+      out.classList.remove("hidden");
+      out.className = "box " + (res.ok ? "ok" : "err");
+      out.textContent = res.ok ? res.message : res.error;
+    });
+
+    $("btn-lab-clear").addEventListener("click", () => {
+      const targetDoc = getTargetDocument();
+      Core.clearPageHighlights(targetDoc);
+      Core.clearInlinePreviewRows(targetDoc);
+      $("lab-fill-output").classList.add("hidden");
+    });
+
+    $("btn-lab-pull-roster").addEventListener("click", () => {
+      const targetDoc = getTargetDocument();
+      const extracted = Core.extractRosterFromPage(targetDoc);
+      const diffBox = $("lab-roster-diff");
+      const missBox = $("lab-roster-missing-list");
+      diffBox.classList.remove("hidden");
+      if (!extracted.ok) { diffBox.className = "box err"; diffBox.textContent = extracted.error; return; }
+      const key = extracted.canonicalClassKey || extracted.className;
+      const prevRec = labState.rosterSnapshotsByClass[key] || null;
+      const prevStudents = prevRec ? (prevRec.mergedNonDestructiveList || prevRec.students) : [];
+      const diff = Core.computeZeroLossRosterDiff(prevStudents, extracted.students, extracted.className, extracted.extractedDateTr);
+      const record = Object.assign({}, extracted, {
+        classKey: key,
+        diffSummary: {
+          hadPrevious: diff.hadPrevious, previousCount: diff.previousCount, incomingCount: diff.incomingCount,
+          keptCount: diff.keptCount, newCount: diff.newCount, missingPreservedCount: diff.missingPreservedCount,
+        },
+        missingPreserved: diff.missingPreserved,
+        newlyAdded: diff.newlyAdded,
+        mergedNonDestructiveList: diff.mergedNonDestructiveList,
+      });
+      labState.rosterSnapshotsByClass[key] = record;
+      labState.lastPulledRecord = record;
+      diffBox.className = "box " + (diff.missingPreservedCount > 0 ? "warn" : "ok");
+      diffBox.innerHTML = \`<strong>\${escapeHtml(record.className)} Listesi Çekildi ✓</strong> (\${record.studentCount} aktif öğrenci)<br/>\${
+        diff.hadPrevious
+          ? \`Korunan: <strong>\${diff.keptCount}</strong> · Yeni: <strong>\${diff.newCount}</strong> · Eksik (SİLİNMEDİ): <strong>\${diff.missingPreservedCount}</strong>\`
+          : "İlk çekim hafızaya alındı."
+      }\`;
+      if (diff.missingPreservedCount > 0 || diff.newCount > 0) {
+        missBox.classList.remove("hidden");
+        missBox.innerHTML = [
+          ...diff.missingPreserved.map((m) => \`<div class="list-row"><span class="badge b-warn">Silinmedi</span> <strong>\${escapeHtml(m.schoolNumber)} · \${escapeHtml(m.fullName)}</strong><br/>\${escapeHtml(m.statusNote)}</div>\`),
+          ...diff.newlyAdded.map((n) => \`<div class="list-row"><span class="badge b-ok">Yeni</span> <strong>\${escapeHtml(n.schoolNumber)} · \${escapeHtml(n.fullName)}</strong><br/>\${escapeHtml(n.statusNote)}</div>\`)
+        ].join("");
+      } else {
+        missBox.classList.add("hidden");
+      }
+      $("lab-roster-export-row").classList.remove("hidden");
+    });
+
+    $("btn-lab-dl-roster").addEventListener("click", () => {
+      const classes = Object.values(labState.rosterSnapshotsByClass);
+      if (classes.length === 0) return;
+      const bundle = Core.createRosterBundlePayload(classes, "export");
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: "application/json;charset=utf-8" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "eokul_ogrenci_listesi_" + classes.length + "_sinif_v" + bundle.schemaVersion + ".json";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 300);
+    });
+
+    $("bookmarklet-link").setAttribute("href", BOOKMARKLET_HREF);
+    $("btn-copy-bookmarklet").addEventListener("click", async () => {
+      const m = $("bookmarklet-copy-msg");
+      m.classList.remove("hidden");
+      try {
+        await navigator.clipboard.writeText(BOOKMARKLET_HREF);
+        m.textContent = "Yer imi kodu panoya kopyalandı.";
+      } catch {
+        m.textContent = "Doğrudan yeşil düğmeyi yer imleri çubuğuna sürükleyebilirsiniz.";
+      }
+    });
+
+    const crcTbl = (() => {
+      const t = new Uint32Array(256);
+      for (let i = 0; i < 256; i++) {
+        let c = i;
+        for (let k = 0; k < 8; k++) c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+        t[i] = c >>> 0;
+      }
+      return t;
+    })();
+    function crc32(bytes) {
+      let c = 0xffffffff;
+      for (let i = 0; i < bytes.length; i++) c = crcTbl[(c ^ bytes[i]) & 0xff] ^ (c >>> 8);
+      return (c ^ 0xffffffff) >>> 0;
+    }
+    function buildOfflineZipBlob(fileMap) {
+      const enc = new TextEncoder();
+      const locals = [], centrals = [];
+      let offset = 0;
+      for (const [name, content] of Object.entries(fileMap)) {
+        const nb = enc.encode("examAddOn/" + name);
+        const db = enc.encode(content);
+        const crc = crc32(db);
+        const lh = new Uint8Array(30);
+        const lv = new DataView(lh.buffer);
+        lv.setUint32(0, 0x04034b50, true); lv.setUint16(4, 20, true); lv.setUint16(6, 0x0800, true);
+        lv.setUint32(14, crc, true); lv.setUint32(18, db.length, true); lv.setUint32(22, db.length, true); lv.setUint16(26, nb.length, true);
+        locals.push(lh, nb, db);
+        const ch = new Uint8Array(46);
+        const cv = new DataView(ch.buffer);
+        cv.setUint32(0, 0x02014b50, true); cv.setUint16(4, 20, true); cv.setUint16(6, 20, true); cv.setUint16(8, 0x0800, true);
+        cv.setUint32(16, crc, true); cv.setUint32(20, db.length, true); cv.setUint32(24, db.length, true); cv.setUint16(28, nb.length, true); cv.setUint32(42, offset, true);
+        centrals.push(ch, nb);
+        offset += lh.length + nb.length + db.length;
+      }
+      const cLen = centrals.reduce((s, b) => s + b.length, 0);
+      const eocd = new Uint8Array(22);
+      const ev = new DataView(eocd.buffer);
+      const cnt = Object.keys(fileMap).length;
+      ev.setUint32(0, 0x06054b50, true); ev.setUint16(8, cnt, true); ev.setUint16(10, cnt, true);
+      ev.setUint32(12, cLen, true); ev.setUint32(16, offset, true);
+      return new Blob([...locals, ...centrals, eocd], { type: "application/zip" });
+    }
+
+    $("btn-build-zip-offline").addEventListener("click", () => {
+      const blob = buildOfflineZipBlob(EMBEDDED_EXT_FILES);
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = "examAddOn-v${version}.zip";
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => { a.remove(); URL.revokeObjectURL(url); }, 300);
+      const msg = $("zip-status-msg");
+      msg.classList.remove("hidden");
+      msg.textContent = "examAddOn-v${version}.zip indirildi!";
+    });
+
+    renderSandboxTable();
+    renderScorePacketSummary();
+  })();
+  </script>
+</body>
+</html>`;
+}
+
+function main() {
+  const pkg = JSON.parse(fs.readFileSync(path.join(PROJECT_ROOT, "package.json"), "utf8"));
+  const files = readExtensionFileMap();
+  const manifest = JSON.parse(files["manifest.json"]);
+  const contract = loadCoreMetadata(files["shared-eokul-core.js"]);
+
+  if (pkg.version !== manifest.version || pkg.version !== contract.extensionVersion) {
+    throw new Error(
+      `Sürüm uyuşmazlığı tespit edildi! package.json=${pkg.version}, manifest.json=${manifest.version}, shared-eokul-core.js=${contract.extensionVersion}`
+    );
+  }
+
+  fs.mkdirSync(DIST_DIR, { recursive: true });
+
+  const zipName = `examAddOn-v${pkg.version}.zip`;
+  const zipBuf = buildZipBuffer(files, "examAddOn");
+  fs.writeFileSync(path.join(DIST_DIR, zipName), zipBuf);
+
+  const htmlName = "hizli-oku-eokul-eklenti-test.html";
+  const htmlContent = buildSingleHtmlTestPage(files, contract);
+  fs.writeFileSync(path.join(DIST_DIR, htmlName), htmlContent, "utf8");
+
+  console.log(`[examAddOn build] OK — v${pkg.version}`);
+  console.log(`  - dist/${zipName} (${zipBuf.length} bytes)`);
+  console.log(`  - dist/${htmlName} (${Buffer.byteLength(htmlContent, "utf8")} bytes)`);
+  console.log(
+    `  - Score Packet Contract: ${contract.scorePacket.format} (v${contract.scorePacket.minVersion}–v${contract.scorePacket.maxKnownVersion})`
+  );
+  console.log(
+    `  - Roster Bundle Contract: ${contract.rosterBundle.format} (v${contract.rosterBundle.version})`
+  );
+}
+
+main();

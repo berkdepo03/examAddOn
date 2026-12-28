@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="tr">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <header class="hdr">
+    <div>
+      <h1>⚡ Hızlı Oku ↔ e-Okul Köprüsü</h1>
+      <p id="hdr-sub">examAddOn · Chrome · Edge · Firefox (%100 Yerel)</p>
+    </div>
+    <span class="pill" id="tab-badge">Kontrol…</span>
+  </header>
+
+  <nav class="tabs" role="tablist">
+    <button type="button" class="tab active" data-tab="scores">1. Not Aktar</button>
+    <button type="button" class="tab" data-tab="roster">2. Liste Çek (Kayıpsız)</button>
+    <button type="button" class="tab" data-tab="help">3. Sürüm &amp; Uyum</button>
+  </nav>
+
+  <main class="body">
+    <div id="global-msg" class="box hidden"></div>
+
+    <!-- SEKME 1: NOT AKTAR -->
+    <section id="pane-scores" class="pane">
+      <div id="score-packet-box" class="box warn">
+        Henüz puan paketi yüklenmedi. Hızlı Oku sekmesinden doğrudan çekin veya versiyonlu JSON yükleyin.
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-pull-from-site" class="btn btn-sky">Hızlı Oku'dan Doğrudan Çek</button>
+        <button type="button" id="btn-upload-score-json" class="btn">JSON Yükle</button>
+        <input type="file" id="input-score-json" accept=".json,application/json" class="hidden" />
+      </div>
+
+      <label class="field">
+        <span>Aktif / Eklenecek Veri Türü (e-Okul Sütunu)</span>
+        <select id="sel-slot">
+          <option value="yazili_1">1. Sınav (chkS1)</option>
+          <option value="yazili_2">2. Sınav (chkS2)</option>
+          <option value="yazili_3">3. Sınav (chkS3)</option>
+          <option value="proje_1">1. Proje (chkPRJ1)</option>
+          <option value="proje_2">2. Proje (chkPRJ2)</option>
+          <option value="perf_1">1. Ders Et.Kat. (chkPRF1)</option>
+          <option value="perf_2">2. Ders Et.Kat. (chkPRF2)</option>
+          <option value="perf_3">3. Ders Et.Kat. (chkPRF3)</option>
+        </select>
+      </label>
+
+      <div id="loaded-slots-box" class="box hidden">
+        <div class="strong" style="margin-bottom:4px">Sayfada Gösterilecek / Aktarılacak Veri Türleri:</div>
+        <div id="loaded-slots-chips" class="chips"></div>
+      </div>
+
+      <div id="slot-closed-box" class="box warn hidden">
+        <div id="slot-closed-text"></div>
+        <div class="btn-row" style="margin-top:6px">
+          <button type="button" id="btn-activate-slot" class="btn btn-amber">Kutuyu İşaretle &amp; Listele</button>
+        </div>
+      </div>
+
+      <label class="chk"><input type="checkbox" id="chk-verify-name" checked /> Ad Soyad uyuşmazlığında satırı atla (Güvenlik)</label>
+      <label class="chk"><input type="checkbox" id="chk-skip-filled" checked /> Dolu kutuların üzerine yazma (Mevcut notu koru)</label>
+
+      <div class="btn-row">
+        <button type="button" id="btn-preview-inline" class="btn btn-sky" disabled>👁 Satır Altında Göster</button>
+        <button type="button" id="btn-fill-eokul" class="btn btn-primary" disabled>⬆ e-Okul'a Aktar</button>
+      </div>
+      <div class="btn-row">
+        <button type="button" id="btn-clear-marks" class="btn">✕ Önizleme &amp; Vurgu Temizle</button>
+      </div>
+
+      <div id="fill-result-box" class="box hidden"></div>
+    </section>
+
+    <!-- SEKME 2: ÖĞRENCİ LİSTESİ ÇEK (KAYIPSIZ) -->
+    <section id="pane-roster" class="pane hidden">
+      <div class="box">
+        <strong>Kayıpsız Koruma Kuralı:</strong> e-Okul'dan yeni liste çekildiğinde önceki listede olup yeni listede bulunmayan öğrenciler <strong>ASLA silinmez</strong>; pasif uyarı ve açıklama notuyla korunur.
+      </div>
+
+      <div class="btn-row">
+        <button type="button" id="btn-pull-eokul-roster" class="btn btn-sky">Aktif e-Okul Sınıf Listesini Çek</button>
+      </div>
+
+      <div id="roster-diff-box" class="box hidden"></div>
+      <div id="roster-missing-list" class="mini-list hidden"></div>
+
+      <div id="staged-rosters-card" class="box hidden">
+        <div id="staged-rosters-title" class="strong"></div>
+        <div id="staged-rosters-chips" class="chips"></div>
+        <div class="btn-row" style="margin-top:8px">
+          <button type="button" id="btn-push-roster-site" class="btn btn-primary">Hızlı Oku'ya Direkt Aktar</button>
+          <button type="button" id="btn-download-roster-json" class="btn">Liste JSON İndir</button>
+        </div>
+        <div id="clear-cache-confirm" class="box warn hidden" style="margin-top:8px">
+          <div>Eklentideki geçici sınıf listesi önbelleği temizlenecek (Hızlı Oku ve e-Okul verileri etkilenmez). Onaylıyor musunuz?</div>
+          <div class="btn-row" style="margin-top:6px">
+            <button type="button" id="btn-confirm-clear-roster" class="btn btn-danger">Evet, Önbelleği Temizle</button>
+            <button type="button" id="btn-cancel-clear-roster" class="btn">Vazgeç</button>
+          </div>
+        </div>
+        <div class="btn-row" style="margin-top:6px">
+          <button type="button" id="btn-ask-clear-roster" class="btn">Geçici Önbelleği Temizle</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- SEKME 3: SÜRÜM, VERİ SÖZLEŞMESİ & GÜVENLİK -->
+    <section id="pane-help" class="pane hidden">
+      <div id="contract-info-box" class="box"></div>
+      <div class="box">
+        <strong>Güvenlik İlkeleri:</strong>
+        <ul>
+          <li>%100 yerel çalışır; hiçbir veri harici sunucuya gönderilmez.</li>
+          <li>e-Okul <strong>Kaydet</strong> düğmesine asla otomatik basmaz; son kontrol öğretmendedir.</li>
+          <li>Öğrenci listesi güncellemesinde eksik öğrenciler asla silinmez; pasif + açıklama notu ile korunur.</li>
+          <li>Uyumsuz JSON ana sürümü (Major) geldiğinde sessizce bozulmaz; hangi tarafın güncellenmesi gerektiğini açıkça bildirir.</li>
+        </ul>
+      </div>
+      <div class="box">
+        <strong>Yerel Kaydedilmiş HTML ile Test:</strong>
+        <ul>
+          <li><strong>Firefox:</strong> Kaydettiğiniz <code>.html</code> dosyasını açtığınızda doğrudan çalışır.</li>
+          <li><strong>Chrome / Edge:</strong> <code>chrome://extensions</code> ekranında bu eklentinin <em>Ayrıntılar</em> sayfasından <strong>"Dosya URL'lerine erişime izin ver"</strong> anahtarını açın.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <script src="shared-eokul-core.js"></script>
+  <script src="popup.js"></script>
+</body>
+</html>

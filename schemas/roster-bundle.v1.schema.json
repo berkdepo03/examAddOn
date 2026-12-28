@@ -1,0 +1,71 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/berkdepo03/examAddOn/schemas/roster-bundle.v1.schema.json",
+  "title": "examAddOn e-Okul Zero-Loss Roster Bundle (v1.x)",
+  "description": "examAddOn tarayıcı eklentisinden Hızlı Oku uygulamasına kayıpsız aktarılan öğrenci listesi paketi (Major v1: v1.0.0).",
+  "type": "object",
+  "required": ["format", "schemaVersion", "nonDestructivePolicy", "classes"],
+  "properties": {
+    "format": {
+      "const": "hizli-oku.eokul.roster-bundle"
+    },
+    "schemaVersion": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$"
+    },
+    "contractMajor": {
+      "type": "integer",
+      "const": 1
+    },
+    "producer": {
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "extensionVersion": { "type": "string" }
+      }
+    },
+    "bridgeProtocolVersion": { "type": "string" },
+    "nonDestructivePolicy": {
+      "const": "NEVER_DELETE_MISSING_STUDENTS"
+    },
+    "exportedAt": { "type": "string" },
+    "pushedAt": { "type": "string" },
+    "exportedDateTr": { "type": "string" },
+    "classCount": { "type": "integer", "minimum": 0 },
+    "classes": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["className", "students"],
+        "properties": {
+          "format": { "const": "hizli-oku.eokul.roster-class" },
+          "schemaVersion": { "type": "string" },
+          "classKey": { "type": "string" },
+          "className": { "type": "string" },
+          "canonicalClassKey": { "type": "string" },
+          "eokulClassLabel": { "type": "string" },
+          "gradeLevel": { "type": "string" },
+          "sectionLetter": { "type": "string" },
+          "lessonName": { "type": "string" },
+          "academicYear": { "type": "string" },
+          "extractedAt": { "type": "string" },
+          "extractedDateTr": { "type": "string" },
+          "studentCount": { "type": "integer", "minimum": 0 },
+          "students": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["schoolNumber", "fullName"],
+              "properties": {
+                "schoolNumber": { "type": "string" },
+                "fullName": { "type": "string" },
+                "className": { "type": "string" },
+                "existingScores": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
