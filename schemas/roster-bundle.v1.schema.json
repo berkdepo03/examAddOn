@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/berkdepo03/examAddOn/schemas/roster-bundle.v1.schema.json",
   "title": "examAddOn e-Okul Zero-Loss Roster Bundle (v1.x)",
-  "description": "examAddOn tarayıcı eklentisinden Hızlı Oku uygulamasına kayıpsız aktarılan öğrenci listesi paketi (Major v1: v1.0.0).",
+  "description": "examAddOn tarayıcı eklentisinden Hızlı Oku uygulamasına kayıpsız aktarılan öğrenci listesi paketi (Major v1: v1.0.0 – v1.1.0).",
   "type": "object",
   "required": ["format", "schemaVersion", "nonDestructivePolicy", "classes"],
   "properties": {
@@ -31,6 +31,8 @@
     "exportedAt": { "type": "string" },
     "pushedAt": { "type": "string" },
     "exportedDateTr": { "type": "string" },
+    "exportedTimeTr": { "type": "string" },
+    "exportedDateTimeTr": { "type": "string" },
     "classCount": { "type": "integer", "minimum": 0 },
     "classes": {
       "type": "array",
@@ -50,6 +52,13 @@
           "academicYear": { "type": "string" },
           "extractedAt": { "type": "string" },
           "extractedDateTr": { "type": "string" },
+          "extractedTimeTr": { "type": "string" },
+          "extractedDateTimeTr": { "type": "string" },
+          "hasChanges": { "type": "boolean" },
+          "comparedAgainstSource": { "type": "string" },
+          "comparedAgainstDateTimeTr": { "type": "string" },
+          "diffSummary": { "type": "object" },
+          "pullHistory": { "type": "array" },
           "studentCount": { "type": "integer", "minimum": 0 },
           "students": {
             "type": "array",

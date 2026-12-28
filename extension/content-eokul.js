@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.3.0
+ * Hızlı Oku ↔ e-Okul Sayfa İçi Köprü (content-eokul.js) — examAddOn v1.4.0
  * - Yalnızca gerçek e-Okul not girişi (#dgListem / #ddlSinifiSubesi) sayfalarında (canlı e-Okul veya yerel kaydedilmiş HTML) etkinleşir.
  * - Gelen her Puan JSON paketini `Core.parseScorePacketByVersion` ile versiyon ve uyumluluk kontrolünden geçirir.
  * - Chrome, Edge ve Firefox Manifest V3 + Violentmonkey / Tampermonkey (.user.js) ile tam uyumludur.
@@ -93,35 +93,73 @@
     );
   }
 
-  async function pullAndStoreCurrentClassRoster() {
-    const extracted = Core.extractRosterFromPage(document);
-    if (!extracted.ok) return extracted;
-
+  async function compareCurrentClassRoster(applyOnPage) {
     const stored = await storageGet([
       "hoPulledRostersByClass",
       "hoSiteRostersByClass",
     ]);
     const pulledMap = Object.assign({}, stored.hoPulledRostersByClass || {});
     const siteMap = Object.assign({}, stored.hoSiteRostersByClass || {});
-    const classKey =
-      extracted.canonicalClassKey || safeSlug(extracted.className).toLowerCase();
-
-    const prevEntry = siteMap[classKey] || pulledMap[classKey] || null;
-    const prevStudents = prevEntry
-      ? prevEntry.mergedNonDestructiveList || prevEntry.students || []
-      : [];
-
-    const diff = Core.computeZeroLossRosterDiff(
-      prevStudents,
-      extracted.students,
-      extracted.className,
-      extracted.extractedDateTr
+    const comparison = Core.comparePageRosterWithStored(
+      document,
+      pulledMap,
+      siteMap
     );
+    if (!comparison.ok) return comparison;
+    let pageMarkResult = null;
+    if (applyOnPage) {
+      pageMarkResult = Core.renderRosterDiffHighlightsOnPage(document, comparison);
+    }
+    return { ok: true, comparison, pageMarkResult };
+  }
+
+  async function pullAndStoreCurrentClassRoster() {
+    const stored = await storageGet([
+      "hoPulledRostersByClass",
+      "hoSiteRostersByClass",
+    ]);
+    const pulledMap = Object.assign({}, stored.hoPulledRostersByClass || {});
+    const siteMap = Object.assign({}, stored.hoSiteRostersByClass || {});
+    const comparison = Core.comparePageRosterWithStored(
+      document,
+      pulledMap,
+      siteMap
+    );
+    if (!comparison.ok) return comparison;
+
+    const extracted = comparison.extracted;
+    const diff = comparison.diff;
+    const baseline = comparison.baseline;
+    const classKey = comparison.classKey;
+
+    const prevSaved = pulledMap[classKey] || null;
+    const prevHistory = Array.isArray(prevSaved && prevSaved.pullHistory)
+      ? prevSaved.pullHistory
+      : [];
+    const nextHistory = [
+      {
+        extractedAt: extracted.extractedAt,
+        extractedDateTr: extracted.extractedDateTr,
+        extractedTimeTr: extracted.extractedTimeTr,
+        extractedDateTimeTr: extracted.extractedDateTimeTr,
+        studentCount: extracted.studentCount,
+        hasChanges: diff.hasChanges,
+        newCount: diff.newCount,
+        missingPreservedCount: diff.missingPreservedCount,
+      },
+      ...prevHistory,
+    ].slice(0, 10);
 
     const record = Object.assign({}, extracted, {
       classKey,
+      hasChanges: diff.hasChanges,
+      comparedAgainstSource: baseline.source,
+      comparedAgainstLabel: baseline.sourceLabel,
+      comparedAgainstAt: baseline.referenceAt,
+      comparedAgainstDateTimeTr: baseline.referenceDateTimeTr,
       diffSummary: {
         hadPrevious: diff.hadPrevious,
+        hasChanges: diff.hasChanges,
         previousCount: diff.previousCount,
         incomingCount: diff.incomingCount,
         keptCount: diff.keptCount,
@@ -132,7 +170,10 @@
       },
       missingPreserved: diff.missingPreserved,
       newlyAdded: diff.newlyAdded,
+      reactivated: diff.reactivated,
+      nameUpdated: diff.nameUpdated,
       mergedNonDestructiveList: diff.mergedNonDestructiveList,
+      pullHistory: nextHistory,
     });
 
     pulledMap[classKey] = record;
@@ -140,18 +181,58 @@
       hoPulledRostersByClass: pulledMap,
       hoLastPulledRoster: record,
     });
-    return { ok: true, record, diff, totalStagedClasses: Object.keys(pulledMap).length };
+
+    // e-Okul sayfasında yeni gelen ve listeden çıkan öğrencileri anında işaretle
+    const pageMarkResult = Core.renderRosterDiffHighlightsOnPage(
+      document,
+      comparison
+    );
+
+    return {
+      ok: true,
+      record,
+      diff,
+      baseline,
+      comparison,
+      pageMarkResult,
+      totalStagedClasses: Object.keys(pulledMap).length,
+    };
   }
 
   if (extApi && extApi.runtime && extApi.runtime.onMessage) {
     extApi.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
       if (!msg || typeof msg !== "object") return false;
       if (msg.type === "EOKUL_INSPECT_PAGE") {
-        sendResponse({
-          ok: true,
-          info: Core.detectEokulPage(document),
-          contract: Core.getContractManifest(),
-        });
+        compareCurrentClassRoster(false)
+          .then((cmpRes) => {
+            sendResponse({
+              ok: true,
+              info: Core.detectEokulPage(document),
+              contract: Core.getContractManifest(),
+              rosterComparison: cmpRes && cmpRes.ok ? cmpRes.comparison : null,
+            });
+          })
+          .catch(() => {
+            sendResponse({
+              ok: true,
+              info: Core.detectEokulPage(document),
+              contract: Core.getContractManifest(),
+              rosterComparison: null,
+            });
+          });
+        return true;
+      }
+      if (msg.type === "EOKUL_COMPARE_ROSTER") {
+        compareCurrentClassRoster(msg.highlightOnPage !== false)
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      if (msg.type === "EOKUL_CLEAR_ROSTER_MARKS") {
+        const removed = Core.clearRosterDiffHighlights(document);
+        sendResponse({ ok: true, removed });
         return false;
       }
       if (msg.type === "EOKUL_FILL_SCORES") {
@@ -223,6 +304,8 @@
     scorePacket: null,
     scorePacketsBySlot: {},
     pulledMap: {},
+    siteMap: {},
+    liveRosterComparison: null,
     lastPreviewResult: null,
     lastFillResult: null,
     lastRosterResult: null,
@@ -259,11 +342,32 @@
       .replace(/"/g, "&quot;");
   }
 
+  function refreshLiveRosterComparison(autoHighlightChanges) {
+    const cmp = Core.comparePageRosterWithStored(
+      document,
+      uiState.pulledMap,
+      uiState.siteMap
+    );
+    uiState.liveRosterComparison = cmp && cmp.ok ? cmp : null;
+    if (
+      autoHighlightChanges &&
+      uiState.liveRosterComparison &&
+      uiState.liveRosterComparison.diff &&
+      uiState.liveRosterComparison.diff.hasChanges
+    ) {
+      Core.renderRosterDiffHighlightsOnPage(
+        document,
+        uiState.liveRosterComparison
+      );
+    }
+  }
+
   async function hydrateFromStorage() {
     const data = await storageGet([
       "hoScorePacket",
       "hoScorePacketsBySlot",
       "hoPulledRostersByClass",
+      "hoSiteRostersByClass",
       "hoLastPulledRoster",
     ]);
     const rawMap = Object.assign(
@@ -286,6 +390,8 @@
       }
     }
     uiState.pulledMap = data.hoPulledRostersByClass || {};
+    uiState.siteMap = data.hoSiteRostersByClass || {};
+    refreshLiveRosterComparison(true);
     renderDock();
   }
 
@@ -391,11 +497,27 @@
     `;
 
     if (!uiState.open) {
+      const liveCmp = uiState.liveRosterComparison;
+      let fabChangeBadge = "";
+      if (liveCmp && liveCmp.diff && liveCmp.diff.hadPrevious) {
+        if (liveCmp.diff.hasChanges) {
+          const parts = [];
+          if (liveCmp.diff.newCount > 0) parts.push(`+${liveCmp.diff.newCount} Yeni`);
+          if (liveCmp.diff.missingPreservedCount > 0)
+            parts.push(`-${liveCmp.diff.missingPreservedCount} Çıkan`);
+          if (liveCmp.diff.reactivatedCount > 0)
+            parts.push(`↺${liveCmp.diff.reactivatedCount}`);
+          fabChangeBadge = `<span class="badge b-warn">🔔 ${escapeHtml(parts.join(" · "))}</span>`;
+        } else {
+          fabChangeBadge = `<span class="badge b-ok">✓ Güncel</span>`;
+        }
+      }
       shadow.innerHTML = `
         <style>${styleCss}</style>
         <button type="button" class="fab" id="ho-open-btn" title="examAddOn · Hızlı Oku ↔ e-Okul panelini aç">
           <span>⚡ examAddOn v${escapeHtml(Core.VERSION)}</span>
           <span class="badge b-soft">${escapeHtml(info.classMeta.shortClassName || "Liste")} (${info.studentRowCount})</span>
+          ${fabChangeBadge}
         </button>
       `;
       const btn = shadow.getElementById("ho-open-btn");
@@ -515,35 +637,120 @@
     `;
 
     const lastR = uiState.lastRosterResult;
+    const liveCmp = uiState.liveRosterComparison;
+    const currentClassKey = liveCmp ? liveCmp.classKey : "";
+    const savedClassRec = currentClassKey ? uiState.pulledMap[currentClassKey] || null : null;
+
+    // Eklentinin EN ÜSTÜNDE her sekmeden görünen Liste Değişiklik & Çekim Tarihi Bilgilendirme Alanı
+    let topRosterAlertHtml = "";
+    if (liveCmp && liveCmp.ok) {
+      const d = liveCmp.diff;
+      const b = liveCmp.baseline || {};
+      const lastDateText =
+        (savedClassRec && (savedClassRec.extractedDateTimeTr || savedClassRec.extractedDateTr)) ||
+        b.referenceDateTimeTr ||
+        "";
+
+      if (d.hadPrevious && d.hasChanges) {
+        const newNamesPreview = (d.newlyAdded || [])
+          .slice(0, 3)
+          .map((x) => `${x.schoolNumber} ${x.fullName}`)
+          .join(", ");
+        const missNamesPreview = (d.missingPreserved || [])
+          .slice(0, 3)
+          .map((x) => `${x.schoolNumber} ${x.fullName}`)
+          .join(", ");
+        topRosterAlertHtml = `
+          <div class="box warn" id="ho-top-roster-alert">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
+              <strong>🔔 Sınıf Listesinde Değişiklik Var!</strong>
+              ${lastDateText ? `<span class="badge b-soft">Son Kayıt: ${escapeHtml(lastDateText)}</span>` : ""}
+            </div>
+            <div style="display:flex;flex-wrap:wrap;gap:4px;margin-top:4px">
+              ${d.newCount > 0 ? `<span class="badge b-ok">+${d.newCount} Yeni Öğrenci</span>` : ""}
+              ${d.missingPreservedCount > 0 ? `<span class="badge b-warn">-${d.missingPreservedCount} Listeden Çıkan (Silinmedi)</span>` : ""}
+              ${d.reactivatedCount > 0 ? `<span class="badge b-sky">↺ ${d.reactivatedCount} Tekrar Aktif</span>` : ""}
+              ${d.nameUpdatedCount > 0 ? `<span class="badge b-soft">✎ ${d.nameUpdatedCount} Ad Değişti</span>` : ""}
+            </div>
+            ${newNamesPreview ? `<div style="margin-top:4px;font-size:11px"><strong>Yeni:</strong> ${escapeHtml(newNamesPreview)}${d.newCount > 3 ? ` (+${d.newCount - 3})` : ""}</div>` : ""}
+            ${missNamesPreview ? `<div style="margin-top:2px;font-size:11px"><strong>Çıkan:</strong> ${escapeHtml(missNamesPreview)}${d.missingPreservedCount > 3 ? ` (+${d.missingPreservedCount - 3})` : ""}</div>` : ""}
+            <div class="row-btns" style="margin-top:6px">
+              <button type="button" class="btn btn-sky" id="ho-top-mark-diff-btn" style="padding:4px 8px;font-size:11px">👁 Sayfada İşaretle</button>
+              <button type="button" class="btn btn-primary" id="ho-top-sync-pull-btn" style="padding:4px 8px;font-size:11px">⬇ Güncel Listeyi Çek</button>
+            </div>
+          </div>
+        `;
+      } else if (d.hadPrevious && !d.hasChanges) {
+        topRosterAlertHtml = `
+          <div class="box ok" id="ho-top-roster-alert">
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
+              <strong>✓ Sınıf Listesi Güncel — Değişiklik Yok</strong>
+              ${lastDateText ? `<span class="badge b-ok">Son Çekim: ${escapeHtml(lastDateText)}</span>` : ""}
+            </div>
+            <div style="font-size:11px;margin-top:2px">${escapeHtml(liveCmp.extracted.className)} (${d.incomingCount} aktif öğr.) · Kıyaslanan: ${escapeHtml(b.sourceLabel || "Kayıtlı Liste")}</div>
+          </div>
+        `;
+      } else {
+        topRosterAlertHtml = `
+          <div class="box" id="ho-top-roster-alert">
+            <strong>📅 Bu sınıf henüz tarihli çekilmedi:</strong> ${escapeHtml(liveCmp.extracted.className)} (${info.studentRowCount} öğr.). İlk çekimi alarak sonraki değişiklikleri (yeni / çıkan öğrenci) otomatik takip edebilirsiniz.
+          </div>
+        `;
+      }
+    }
+
+    const activeDiffForRosterTab =
+      (lastR && lastR.ok && lastR.diff) || (liveCmp && liveCmp.ok && liveCmp.diff) || null;
+    const activeDateForRosterTab =
+      (lastR && lastR.ok && lastR.record && lastR.record.extractedDateTimeTr) ||
+      (savedClassRec && (savedClassRec.extractedDateTimeTr || savedClassRec.extractedDateTr)) ||
+      "";
+
     const rosterTabHtml = `
       <div class="box">
-        <strong>Kayıpsız Koruma Kuralı Aktif:</strong> Yeni çekilen e-Okul listesinde eksik olan öğrenciler <strong>ASLA silinmez</strong>; pasif uyarı ve açıklama notuyla korunur (<code>Liste JSON v${escapeHtml(Core.ROSTER_BUNDLE_CONTRACT.currentVersion)}</code>).
+        <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki kayıtlı listeyle karşılaştırılarak <strong>yeni gelen</strong> ve <strong>listeden çıkan</strong> öğrenciler hem burada hem e-Okul sayfasında gösterilir (eksik öğrenciler ASLA silinmez).
       </div>
       <div class="row-btns">
-        <button type="button" class="btn btn-sky" id="ho-pull-roster-btn">Bu Sınıfın Listesini Çek (${info.studentRowCount} Öğr.)</button>
+        <button type="button" class="btn btn-sky" id="ho-pull-roster-btn">⬇ Listeyi Çek &amp; Tarihle Kaydet (${info.studentRowCount} Öğr.)</button>
+      </div>
+      <div class="row-btns">
+        <button type="button" class="btn" id="ho-compare-roster-btn">🔍 Kayıtlı Liste İle Karşılaştır (Sayfada Göster)</button>
+        <button type="button" class="btn" id="ho-clear-roster-marks-btn">✕ İşaretleri Kaldır</button>
       </div>
       ${
         lastR && lastR.ok
-          ? `<div class="box ${lastR.diff.missingPreservedCount > 0 ? "warn" : "ok"}">
-               <strong>${escapeHtml(lastR.record.className)} Çekildi ✓</strong> (${lastR.record.studentCount} aktif öğrenci)<br/>
+          ? `<div class="box ${lastR.diff.hasChanges ? "warn" : "ok"}">
+               <strong>${escapeHtml(lastR.record.className)} Çekildi ✓</strong> · <span class="badge b-sky">📅 ${escapeHtml(lastR.record.extractedDateTimeTr || lastR.record.extractedDateTr)}</span><br/>
                ${
                  lastR.diff.hadPrevious
-                   ? `Korunan: <strong>${lastR.diff.keptCount}</strong> · Yeni: <strong>${lastR.diff.newCount}</strong> · Eksik (Silinmedi, Not Eklendi): <strong>${lastR.diff.missingPreservedCount}</strong>`
-                   : `İlk çekim tamamlandı (${lastR.record.studentCount} öğrenci).`
+                   ? lastR.diff.hasChanges
+                     ? `Değişiklik var · Korunan: <strong>${lastR.diff.keptCount}</strong> · Yeni: <strong>+${lastR.diff.newCount}</strong> · Çıkan (Silinmedi): <strong>-${lastR.diff.missingPreservedCount}</strong>`
+                     : `Değişiklik yok · Tüm <strong>${lastR.record.studentCount}</strong> öğrenci güncel.`
+                   : `İlk tarihli çekim tamamlandı (${lastR.record.studentCount} aktif öğrenci).`
                }
-             </div>
-             ${
-               lastR.diff.missingPreservedCount > 0
-                 ? `<div class="mini-list">
-                      ${lastR.diff.missingPreserved
-                        .map(
-                          (m) =>
-                            `<div class="mini-item"><span class="badge b-warn">Silinmedi</span> <strong>${escapeHtml(m.schoolNumber)} · ${escapeHtml(m.fullName)}</strong><br/><span>${escapeHtml(m.statusNote)}</span></div>`
-                        )
-                        .join("")}
-                    </div>`
-                 : ""
-             }`
+             </div>`
+          : activeDateForRosterTab
+            ? `<div class="box"><strong>Son Kayıtlı Çekim Tarihi:</strong> <span class="badge b-soft">📅 ${escapeHtml(activeDateForRosterTab)}</span></div>`
+            : ""
+      }
+      ${
+        activeDiffForRosterTab &&
+        activeDiffForRosterTab.hadPrevious &&
+        (activeDiffForRosterTab.newCount > 0 || activeDiffForRosterTab.missingPreservedCount > 0)
+          ? `<div class="mini-list">
+               ${(activeDiffForRosterTab.newlyAdded || [])
+                 .map(
+                   (n) =>
+                     `<div class="mini-item"><span class="badge b-ok">+ Yeni Öğrenci</span> <strong>${escapeHtml(n.schoolNumber)} · ${escapeHtml(n.fullName)}</strong><br/><span>${escapeHtml(n.statusNote)}</span></div>`
+                 )
+                 .join("")}
+               ${(activeDiffForRosterTab.missingPreserved || [])
+                 .map(
+                   (m) =>
+                     `<div class="mini-item"><span class="badge b-warn">⚠ Listeden Çıkan</span> <strong>${escapeHtml(m.schoolNumber)} · ${escapeHtml(m.fullName)}</strong><br/><span>${escapeHtml(m.statusNote)}</span></div>`
+                 )
+                 .join("")}
+             </div>`
           : ""
       }
       ${
@@ -554,7 +761,7 @@
                  ${stagedList
                    .map(
                      (item) =>
-                       `<span class="badge b-soft">${escapeHtml(item.className)} (${item.studentCount}${item.diffSummary && item.diffSummary.missingPreservedCount ? ` · +${item.diffSummary.missingPreservedCount} korunan` : ""})</span>`
+                       `<span class="badge b-soft">${escapeHtml(item.className)} (${item.studentCount}${item.diffSummary && item.diffSummary.missingPreservedCount ? ` · +${item.diffSummary.missingPreservedCount} korunan` : ""}) · 📅 ${escapeHtml(item.extractedDateTimeTr || item.extractedDateTr || "—")}</span>`
                    )
                    .join("")}
                </div>
@@ -613,6 +820,7 @@
           <button type="button" class="tab ${uiState.tab === "info" ? "active" : ""}" data-tab="info">3. Sürüm</button>
         </div>
         <div class="body">
+          ${topRosterAlertHtml}
           <div class="meta-bar">
             <span class="badge b-sky">${escapeHtml(info.classMeta.shortClassName || "Şube")}</span>
             ${info.lessonName ? `<span class="badge b-soft">${escapeHtml(info.lessonName.slice(0, 26))}</span>` : ""}
@@ -762,13 +970,70 @@
       };
       reader.readAsText(file, "utf-8");
     });
+    bind("ho-top-mark-diff-btn", "click", async () => {
+      const res = await compareCurrentClassRoster(true);
+      if (res && res.ok) {
+        uiState.liveRosterComparison = res.comparison;
+        uiState.notice = "Yeni ve listeden çıkan öğrenciler e-Okul sayfasında işaretlendi.";
+        uiState.noticeTone = "ok";
+      }
+      renderDock();
+    });
+    bind("ho-top-sync-pull-btn", "click", async () => {
+      const res = await pullAndStoreCurrentClassRoster();
+      uiState.lastRosterResult = res;
+      if (res.ok) {
+        uiState.pulledMap[res.record.classKey] = res.record;
+        uiState.tab = "roster";
+        refreshLiveRosterComparison(false);
+        uiState.notice = `${res.record.className} güncel listesi ${res.record.extractedDateTimeTr} tarihiyle kaydedildi.`;
+        uiState.noticeTone = res.diff.hasChanges ? "warn" : "ok";
+      } else {
+        uiState.notice = res.error || "Liste çekilemedi.";
+        uiState.noticeTone = "err";
+      }
+      renderDock();
+    });
+    bind("ho-compare-roster-btn", "click", async () => {
+      const res = await compareCurrentClassRoster(true);
+      if (res && res.ok) {
+        uiState.liveRosterComparison = res.comparison;
+        const d = res.comparison.diff;
+        if (!d.hadPrevious) {
+          uiState.notice =
+            "Bu sınıf için daha önce kayıtlı liste bulunamadı. Önce 'Listeyi Çek & Tarihle Kaydet' ile ilk kaydı oluşturun.";
+          uiState.noticeTone = "warn";
+        } else if (d.hasChanges) {
+          uiState.notice = `Değişiklik tespit edildi (+${d.newCount} yeni, -${d.missingPreservedCount} listeden çıkan) ve e-Okul sayfasında işaretlendi.`;
+          uiState.noticeTone = "warn";
+        } else {
+          uiState.notice = `Kayıtlı liste ile e-Okul sayfası birebir aynı (${d.incomingCount} öğrenci — değişiklik yok).`;
+          uiState.noticeTone = "ok";
+        }
+      } else {
+        uiState.notice = (res && res.error) || "Karşılaştırma yapılamadı.";
+        uiState.noticeTone = "err";
+      }
+      renderDock();
+    });
+    bind("ho-clear-roster-marks-btn", "click", () => {
+      Core.clearRosterDiffHighlights(document);
+      uiState.notice = "e-Okul sayfasındaki liste değişiklik işaretleri temizlendi.";
+      uiState.noticeTone = "ok";
+      renderDock();
+    });
     bind("ho-pull-roster-btn", "click", async () => {
       const res = await pullAndStoreCurrentClassRoster();
       uiState.lastRosterResult = res;
       if (res.ok) {
         uiState.pulledMap[res.record.classKey] = res.record;
-        uiState.notice = `${res.record.className} listesi kayıpsız olarak hafızaya alındı.`;
-        uiState.noticeTone = "ok";
+        refreshLiveRosterComparison(false);
+        uiState.notice = res.diff.hadPrevious
+          ? res.diff.hasChanges
+            ? `${res.record.className} çekildi (${res.record.extractedDateTimeTr}) — +${res.diff.newCount} yeni, -${res.diff.missingPreservedCount} listeden çıkan öğrenci e-Okul sayfasında işaretlendi.`
+            : `${res.record.className} çekildi (${res.record.extractedDateTimeTr}) — değişiklik yok.`
+          : `${res.record.className} ilk kez çekildi ve ${res.record.extractedDateTimeTr} tarihiyle kaydedildi.`;
+        uiState.noticeTone = res.diff.hasChanges ? "warn" : "ok";
       } else {
         uiState.notice = res.error || "Liste çekilemedi.";
         uiState.noticeTone = "err";
@@ -817,6 +1082,8 @@
         hoLastPulledRoster: null,
         hoPendingRosterPush: null,
       });
+      Core.clearRosterDiffHighlights(document);
+      refreshLiveRosterComparison(false);
       uiState.notice = "Geçici sınıf listesi önbelleği temizlendi.";
       uiState.noticeTone = "ok";
       renderDock();
@@ -846,6 +1113,12 @@
       }
       if (changes.hoPulledRostersByClass) {
         uiState.pulledMap = changes.hoPulledRostersByClass.newValue || {};
+        refreshLiveRosterComparison(false);
+        renderDock();
+      }
+      if (changes.hoSiteRostersByClass) {
+        uiState.siteMap = changes.hoSiteRostersByClass.newValue || {};
+        refreshLiveRosterComparison(false);
         renderDock();
       }
     });

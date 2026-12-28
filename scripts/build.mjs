@@ -617,9 +617,10 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
           </div>
         </div>
 
-        <div class="card">
+          <div class="card">
           <h2>⚡ examAddOn v${version} Kontrol Paneli</h2>
           <div class="muted">Gerçek eklenti ve Violentmonkey betiğiyle birebir aynı <code>shared-eokul-core.js</code> ve versiyonlu JSON sözleşmesi ayrıştırıcısını çalıştırır.</div>
+          <div id="lab-top-roster-alert" class="box hidden"></div>
 
           <div class="nav-tabs" style="margin-top:8px;margin-bottom:8px">
             <button type="button" class="nav-tab active" data-ext-tab="scores" style="padding:6px 10px;font-size:12px">1. Not Girişi</button>
@@ -671,10 +672,14 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
           <div id="ext-pane-roster" class="hidden">
             <div class="box">
-              <strong>Kayıpsız Koruma Kuralı:</strong> Yeni çekilen e-Okul listesinde eksik olan öğrenciler <strong>ASLA silinmez</strong>; pasif uyarı + açıklama notu ile korunarak Hızlı Oku'ya aktarılır (<code>Liste JSON v${rosterVer}</code>).
+              <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki listede olmayan öğrenciler <strong>+ Yeni Öğrenci</strong> rozetiyle, listeden çıkan öğrenciler ise silinmeden <strong>Listeden Çıkan</strong> olarak e-Okul sayfasında ve yukarıdaki bilgi alanında gösterilir (<code>Liste JSON v${rosterVer}</code>).
             </div>
             <div class="btn-row">
-              <button type="button" class="btn btn-sky" id="btn-lab-pull-roster">⬇ Bu Sayfadan Öğrenci Listesini Çek</button>
+              <button type="button" class="btn btn-sky" id="btn-lab-pull-roster">⬇ Listeyi Çek &amp; Tarihle Kaydet</button>
+            </div>
+            <div class="btn-row">
+              <button type="button" class="btn" id="btn-lab-compare-roster">🔍 Kayıtlı Liste İle Karşılaştır (Sayfada Göster)</button>
+              <button type="button" class="btn" id="btn-lab-clear-roster-marks">✕ İşaretleri Temizle</button>
             </div>
             <div id="lab-roster-diff" class="box hidden"></div>
             <div id="lab-roster-missing-list" class="list-scroll hidden"></div>
@@ -925,6 +930,7 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
         $("btn-sim-student-change").textContent = "🧪 Nakil / Yeni Öğrenci Simüle Et";
       }
       renderSandboxTable();
+      refreshLabTopRosterAlert();
     });
 
     $("btn-load-real-html").addEventListener("click", () => $("input-real-html").click());
@@ -1060,21 +1066,91 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       $("lab-fill-output").classList.add("hidden");
     });
 
-    $("btn-lab-pull-roster").addEventListener("click", () => {
+    function refreshLabTopRosterAlert() {
+      const box = $("lab-top-roster-alert");
+      if (!box) return;
+      const cmp = Core.comparePageRosterWithStored(
+        getTargetDocument(),
+        labState.rosterSnapshotsByClass,
+        {}
+      );
+      if (!cmp || !cmp.ok) {
+        box.className = "box hidden";
+        return;
+      }
+      const d = cmp.diff;
+      const b = cmp.baseline || {};
+      if (d.hadPrevious && d.hasChanges) {
+        box.className = "box warn";
+        box.innerHTML = \`<strong>🔔 Liste Değişikliği Algılandı!</strong> <span class="badge b-soft">Son Çekim: \${escapeHtml(b.referenceDateTimeTr || "—")}</span><div style="margin-top:4px;display:flex;flex-wrap:wrap;gap:4px">\${d.newCount > 0 ? \`<span class="badge b-ok">+\${d.newCount} Yeni Öğrenci</span>\` : ""}\${d.missingPreservedCount > 0 ? \`<span class="badge b-warn">-\${d.missingPreservedCount} Listeden Çıkan</span>\` : ""}</div>\`;
+      } else if (d.hadPrevious) {
+        box.className = "box ok";
+        box.innerHTML = \`<strong>✓ Sınıf Listesi Güncel — Değişiklik Yok</strong> <span class="badge b-ok">📅 \${escapeHtml(b.referenceDateTimeTr || "—")}</span>\`;
+      } else {
+        box.className = "box";
+        box.innerHTML = \`<strong>📅 Henüz Kayıtlı Liste Yok:</strong> \${escapeHtml(cmp.extracted.className)} (\${cmp.extracted.studentCount} öğr.). Önce <em>2. Liste Çek</em> sekmesinden tarihli kayıt alın, ardından <em>Nakil / Yeni Öğrenci Simüle Et</em> ile farkı test edin.\`;
+      }
+    }
+
+    $("btn-lab-compare-roster").addEventListener("click", () => {
       const targetDoc = getTargetDocument();
-      const extracted = Core.extractRosterFromPage(targetDoc);
+      const cmp = Core.comparePageRosterWithStored(
+        targetDoc,
+        labState.rosterSnapshotsByClass,
+        {}
+      );
       const diffBox = $("lab-roster-diff");
       const missBox = $("lab-roster-missing-list");
       diffBox.classList.remove("hidden");
-      if (!extracted.ok) { diffBox.className = "box err"; diffBox.textContent = extracted.error; return; }
-      const key = extracted.canonicalClassKey || extracted.className;
-      const prevRec = labState.rosterSnapshotsByClass[key] || null;
-      const prevStudents = prevRec ? (prevRec.mergedNonDestructiveList || prevRec.students) : [];
-      const diff = Core.computeZeroLossRosterDiff(prevStudents, extracted.students, extracted.className, extracted.extractedDateTr);
+      if (!cmp.ok) { diffBox.className = "box err"; diffBox.textContent = cmp.error; return; }
+      Core.renderRosterDiffHighlightsOnPage(targetDoc, cmp);
+      const diff = cmp.diff;
+      diffBox.className = "box " + (diff.hasChanges ? "warn" : "ok");
+      diffBox.innerHTML = \`<strong>\${escapeHtml(cmp.extracted.className)} Karşılaştırma</strong> <span class="badge b-sky">📅 \${escapeHtml(cmp.extracted.extractedDateTimeTr)}</span><br/>\${
+        diff.hadPrevious
+          ? diff.hasChanges
+            ? \`Değişiklik var · Yeni: <strong>+\${diff.newCount}</strong> · Listeden Çıkan (Silinmedi): <strong>-\${diff.missingPreservedCount}</strong>\`
+            : \`Değişiklik yok (\${diff.incomingCount} öğrenci güncel).\`
+          : "Önce kayıtlı liste oluşturmak için 'Listeyi Çek & Tarihle Kaydet' düğmesine basın."
+      }\`;
+      if (diff.hadPrevious && (diff.missingPreservedCount > 0 || diff.newCount > 0)) {
+        missBox.classList.remove("hidden");
+        missBox.innerHTML = [
+          ...diff.newlyAdded.map((n) => \`<div class="list-row"><span class="badge b-ok">+ Yeni Öğrenci</span> <strong>\${escapeHtml(n.schoolNumber)} · \${escapeHtml(n.fullName)}</strong><br/>\${escapeHtml(n.statusNote)}</div>\`),
+          ...diff.missingPreserved.map((m) => \`<div class="list-row"><span class="badge b-warn">⚠ Listeden Çıkan</span> <strong>\${escapeHtml(m.schoolNumber)} · \${escapeHtml(m.fullName)}</strong><br/>\${escapeHtml(m.statusNote)}</div>\`)
+        ].join("");
+      } else {
+        missBox.classList.add("hidden");
+      }
+      refreshLabTopRosterAlert();
+    });
+
+    $("btn-lab-clear-roster-marks").addEventListener("click", () => {
+      Core.clearRosterDiffHighlights(getTargetDocument());
+    });
+
+    $("btn-lab-pull-roster").addEventListener("click", () => {
+      const targetDoc = getTargetDocument();
+      const cmp = Core.comparePageRosterWithStored(
+        targetDoc,
+        labState.rosterSnapshotsByClass,
+        {}
+      );
+      const diffBox = $("lab-roster-diff");
+      const missBox = $("lab-roster-missing-list");
+      diffBox.classList.remove("hidden");
+      if (!cmp.ok) { diffBox.className = "box err"; diffBox.textContent = cmp.error; return; }
+      const extracted = cmp.extracted;
+      const diff = cmp.diff;
+      const key = cmp.classKey;
       const record = Object.assign({}, extracted, {
         classKey: key,
+        hasChanges: diff.hasChanges,
+        comparedAgainstSource: cmp.baseline.source,
+        comparedAgainstDateTimeTr: cmp.baseline.referenceDateTimeTr,
         diffSummary: {
-          hadPrevious: diff.hadPrevious, previousCount: diff.previousCount, incomingCount: diff.incomingCount,
+          hadPrevious: diff.hadPrevious, hasChanges: diff.hasChanges,
+          previousCount: diff.previousCount, incomingCount: diff.incomingCount,
           keptCount: diff.keptCount, newCount: diff.newCount, missingPreservedCount: diff.missingPreservedCount,
         },
         missingPreserved: diff.missingPreserved,
@@ -1083,22 +1159,26 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
       });
       labState.rosterSnapshotsByClass[key] = record;
       labState.lastPulledRecord = record;
-      diffBox.className = "box " + (diff.missingPreservedCount > 0 ? "warn" : "ok");
-      diffBox.innerHTML = \`<strong>\${escapeHtml(record.className)} Listesi Çekildi ✓</strong> (\${record.studentCount} aktif öğrenci)<br/>\${
+      Core.renderRosterDiffHighlightsOnPage(targetDoc, cmp);
+      diffBox.className = "box " + (diff.hasChanges ? "warn" : "ok");
+      diffBox.innerHTML = \`<strong>\${escapeHtml(record.className)} Listesi Çekildi ✓</strong> <span class="badge b-sky">📅 \${escapeHtml(record.extractedDateTimeTr)}</span> (\${record.studentCount} aktif)<br/>\${
         diff.hadPrevious
-          ? \`Korunan: <strong>\${diff.keptCount}</strong> · Yeni: <strong>\${diff.newCount}</strong> · Eksik (SİLİNMEDİ): <strong>\${diff.missingPreservedCount}</strong>\`
-          : "İlk çekim hafızaya alındı."
+          ? diff.hasChanges
+            ? \`Korunan: <strong>\${diff.keptCount}</strong> · Yeni: <strong>+\${diff.newCount}</strong> · Listeden Çıkan (SİLİNMEDİ): <strong>-\${diff.missingPreservedCount}</strong>\`
+            : "Değişiklik yok — kayıtlı listeyle birebir güncel."
+          : "İlk çekim tarih damgasıyla hafızaya alındı."
       }\`;
-      if (diff.missingPreservedCount > 0 || diff.newCount > 0) {
+      if (diff.hadPrevious && (diff.missingPreservedCount > 0 || diff.newCount > 0)) {
         missBox.classList.remove("hidden");
         missBox.innerHTML = [
-          ...diff.missingPreserved.map((m) => \`<div class="list-row"><span class="badge b-warn">Silinmedi</span> <strong>\${escapeHtml(m.schoolNumber)} · \${escapeHtml(m.fullName)}</strong><br/>\${escapeHtml(m.statusNote)}</div>\`),
-          ...diff.newlyAdded.map((n) => \`<div class="list-row"><span class="badge b-ok">Yeni</span> <strong>\${escapeHtml(n.schoolNumber)} · \${escapeHtml(n.fullName)}</strong><br/>\${escapeHtml(n.statusNote)}</div>\`)
+          ...diff.newlyAdded.map((n) => \`<div class="list-row"><span class="badge b-ok">+ Yeni Öğrenci</span> <strong>\${escapeHtml(n.schoolNumber)} · \${escapeHtml(n.fullName)}</strong><br/>\${escapeHtml(n.statusNote)}</div>\`),
+          ...diff.missingPreserved.map((m) => \`<div class="list-row"><span class="badge b-warn">⚠ Listeden Çıkan</span> <strong>\${escapeHtml(m.schoolNumber)} · \${escapeHtml(m.fullName)}</strong><br/>\${escapeHtml(m.statusNote)}</div>\`)
         ].join("");
       } else {
         missBox.classList.add("hidden");
       }
       $("lab-roster-export-row").classList.remove("hidden");
+      refreshLabTopRosterAlert();
     });
 
     $("btn-lab-dl-roster").addEventListener("click", () => {
@@ -1186,6 +1266,7 @@ function buildSingleHtmlTestPage(files, contract, userscriptSource) {
 
     renderSandboxTable();
     renderScorePacketSummary();
+    refreshLabTopRosterAlert();
   })();
   </script>
 </body>

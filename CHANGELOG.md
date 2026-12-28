@@ -2,6 +2,17 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.4.0] - 2026-12-28
+### Tarihli Liste Çekimi, Kayıtlı Liste Karşılaştırma, Üst Değişiklik Uyarı Şeridi & e-Okul Sayfa İçi İşaretleme
+- **Zorunlu Çekim Tarihi ve Saati (`roster-bundle v1.1.0`):**
+  - Her öğrenci listesi çekiminde `extractedAt`, `extractedDateTr`, `extractedTimeTr`, `extractedDateTimeTr`, `comparedAgainstSource`, `comparedAgainstDateTimeTr`, `hasChanges` ve son 10 çekim geçmişi (`pullHistory`) kaydedilir; hafızadaki her sınıf etiketinde tarih-saat açıkça gösterilir.
+- **Eklenti İçi En Üst Bilgilendirme Alanı (`content-eokul.js` & `popup.html/js`):**
+  - Hem yüzen panelin (Violentmonkey / sayfa içi) hem de araç çubuğu popup'ının **en üstüne** otomatik liste değişiklik bilgilendirme alanı eklendi: önceki kayıtlı listeyle kıyaslanarak **+X Yeni Öğrenci**, **-Y Listeden Çıkan (Silinmedi)**, **↺ Tekrar Aktif**, **✎ Ad Değişti** veya **✓ Değişiklik Yok** özeti ile son çekim tarihi anında gösterilir; küçültülmüş yüzen düğmede dahi değişiklik rozeti görünür.
+  - Kayıtlı liste üzerine yazmadan önce değişiklik kontrolü için **`🔍 Kayıtlı Liste İle Karşılaştır`** düğmesi eklendi.
+- **e-Okul Sayfası Üzerinde Öğrenci Bazlı Değişiklik İşaretleme (`renderRosterDiffHighlightsOnPage`):**
+  - Yeni gelen öğrencilerin e-Okul tablosundaki (`#dgListem`) satırında Ad Soyad yanına **`+ Yeni Öğrenci`** rozeti ve altına tarihli açıklama notu eklenir; listeden çıkan öğrenciler tablo üstü özet şeridinde ve tablo altında silinmeden korunan **`⚠ Listeden Çıkan (Silinmedi)`** satırlarında gösterilir.
+  - `readCleanCellText` ve `getDirectTableRows`, eklenen rozet/not ve bilgi satırlarını temizleyip atladığı için sonraki liste çekimleri ve ASP.NET form gönderimi kesinlikle etkilenmez.
+
 ## [1.3.0] - 2026-12-28
 ### Violentmonkey (Firefox) Tek Dosya Userscript (`.user.js`) ve Tek Dosya HTML Dağıtımı
 - **Violentmonkey / Tampermonkey Tek Dosya (`userscript/examAddOn.user.js`):**

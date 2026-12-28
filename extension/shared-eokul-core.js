@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.3.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.4.0
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0) ile
@@ -13,7 +13,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.3.0";
+  const EXTENSION_VERSION = "1.4.0";
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
   const BRIDGE_PROTOCOL_VERSION = "1.1.0";
@@ -28,7 +28,7 @@
   const ROSTER_BUNDLE_CONTRACT = Object.freeze({
     format: "hizli-oku.eokul.roster-bundle",
     classRecordFormat: "hizli-oku.eokul.roster-class",
-    currentVersion: "1.0.0",
+    currentVersion: "1.1.0",
     major: 1,
     legacyAliases: Object.freeze([
       "hizli-oku-eokul-roster-bundle-v1",
@@ -422,6 +422,8 @@
       nonDestructivePolicy: "NEVER_DELETE_MISSING_STUDENTS",
       exportedAt: now.toISOString(),
       exportedDateTr: formatDateTr(now),
+      exportedTimeTr: formatTimeTr(now),
+      exportedDateTimeTr: formatDateTimeTr(now),
       classCount: list.length,
       classes: list,
     };
@@ -573,6 +575,26 @@
     return `${dd}.${mm}.${yyyy}`;
   }
 
+  function formatTimeTr(d) {
+    const dt = d instanceof Date ? d : new Date();
+    const hh = String(dt.getHours()).padStart(2, "0");
+    const mi = String(dt.getMinutes()).padStart(2, "0");
+    return `${hh}:${mi}`;
+  }
+
+  function formatDateTimeTr(d) {
+    const dt = d instanceof Date ? d : new Date();
+    return `${formatDateTr(dt)} ${formatTimeTr(dt)}`;
+  }
+
+  function isHelperInjectedRow(trEl) {
+    if (!trEl || trEl.tagName !== "TR") return true;
+    return (
+      trEl.getAttribute("data-ho-preview-subrow") === "1" ||
+      trEl.getAttribute("data-ho-roster-missing-row") === "1"
+    );
+  }
+
   function getDirectTableRows(tableEl) {
     if (!tableEl) return [];
     const rows = [];
@@ -582,14 +604,14 @@
     if (sections.length > 0) {
       for (const sec of sections) {
         for (const ch of Array.from(sec.children || [])) {
-          if (ch.tagName === "TR" && ch.getAttribute("data-ho-preview-subrow") !== "1") {
+          if (ch.tagName === "TR" && !isHelperInjectedRow(ch)) {
             rows.push(ch);
           }
         }
       }
     } else {
       for (const ch of Array.from(tableEl.children || [])) {
-        if (ch.tagName === "TR" && ch.getAttribute("data-ho-preview-subrow") !== "1") {
+        if (ch.tagName === "TR" && !isHelperInjectedRow(ch)) {
           rows.push(ch);
         }
       }
@@ -679,7 +701,11 @@
     if (!cellEl) return "";
     const clone = cellEl.cloneNode(true);
     if (clone.querySelectorAll) {
-      clone.querySelectorAll(".ho-inline-status-pill").forEach((el) => el.remove());
+      clone
+        .querySelectorAll(
+          ".ho-inline-status-pill, .ho-roster-diff-badge, .ho-roster-diff-subnote"
+        )
+        .forEach((el) => el.remove());
     }
     return String(clone.textContent || "").replace(/\s+/g, " ").trim();
   }
@@ -833,6 +859,8 @@
       nonDestructivePolicy: "NEVER_DELETE_MISSING_STUDENTS",
       extractedAt: now.toISOString(),
       extractedDateTr: formatDateTr(now),
+      extractedTimeTr: formatTimeTr(now),
+      extractedDateTimeTr: formatDateTimeTr(now),
       source: "e-Okul (examAddOn Köprüsü)",
       className: info.classMeta.shortClassName || info.classMeta.rawLabel || "Bilinmeyen Sınıf",
       canonicalClassKey: info.classMeta.canonicalKey || "",
@@ -949,8 +977,16 @@
       });
     });
 
+    const hasChanges =
+      hadPrevious &&
+      (newlyAdded.length > 0 ||
+        missingPreserved.length > 0 ||
+        reactivated.length > 0 ||
+        nameUpdated.length > 0);
+
     return {
       hadPrevious,
+      hasChanges,
       previousCount: prevByNo.size,
       incomingCount: seenIncomingNos.size,
       keptCount: keptActive.length,
@@ -964,6 +1000,377 @@
       nameUpdated,
       missingPreserved,
       mergedNonDestructiveList,
+    };
+  }
+
+  /**
+   * Açık e-Okul sayfasındaki güncel sınıf listesini hafızadaki kayıtlı sınıf listesiyle
+   * (öncelik: daha yeni olan kayıt; önceki çekim veya Hızlı Oku referansı) karşılaştırır.
+   * Depolamayı değiştirmez — hem canlı üst uyarı hem de e-Okul sayfa içi işaretleme için kullanılır.
+   */
+  function resolveRosterBaselineEntry(classKey, pulledMap, siteMap) {
+    const pulled = pulledMap && classKey ? pulledMap[classKey] || null : null;
+    const site = siteMap && classKey ? siteMap[classKey] || null : null;
+    if (pulled && site) {
+      // Önceki çekimin zamanı varsa ve güncel referans olarak kullanılmak isteniyorsa
+      // her iki kaynak da karşılaştırmaya uygundur; en son çekilen listeyi baz al,
+      // önceki çekim yoksa Hızlı Oku kaydını baz al.
+      return {
+        source: "previous_pull",
+        sourceLabel: "Önceki Eklenti Çekimi",
+        entry: pulled,
+        referenceAt: pulled.extractedAt || "",
+        referenceDateTimeTr:
+          pulled.extractedDateTimeTr || pulled.extractedDateTr || "",
+      };
+    }
+    if (pulled) {
+      return {
+        source: "previous_pull",
+        sourceLabel: "Önceki Eklenti Çekimi",
+        entry: pulled,
+        referenceAt: pulled.extractedAt || "",
+        referenceDateTimeTr:
+          pulled.extractedDateTimeTr || pulled.extractedDateTr || "",
+      };
+    }
+    if (site) {
+      return {
+        source: "hizli_oku",
+        sourceLabel: "Hızlı Oku Kayıtlı Listesi",
+        entry: site,
+        referenceAt: site.syncedAt || site.extractedAt || "",
+        referenceDateTimeTr:
+          site.extractedDateTimeTr || site.extractedDateTr || "Hızlı Oku Kaydı",
+      };
+    }
+    return {
+      source: "none",
+      sourceLabel: "Kayıtlı Liste Yok",
+      entry: null,
+      referenceAt: "",
+      referenceDateTimeTr: "",
+    };
+  }
+
+  function comparePageRosterWithStored(doc, pulledMap, siteMap) {
+    const extracted = extractRosterFromPage(doc);
+    if (!extracted.ok) return extracted;
+    const classKey =
+      extracted.canonicalClassKey ||
+      asciiFoldTr(extracted.className).replace(/\s+/g, "-") ||
+      "sinif";
+    const baseline = resolveRosterBaselineEntry(classKey, pulledMap, siteMap);
+    const prevStudents = baseline.entry
+      ? baseline.entry.mergedNonDestructiveList || baseline.entry.students || []
+      : [];
+    const diff = computeZeroLossRosterDiff(
+      prevStudents,
+      extracted.students,
+      extracted.className,
+      extracted.extractedDateTimeTr
+    );
+    return {
+      ok: true,
+      classKey,
+      extracted,
+      baseline: {
+        source: baseline.source,
+        sourceLabel: baseline.sourceLabel,
+        referenceAt: baseline.referenceAt,
+        referenceDateTimeTr: baseline.referenceDateTimeTr,
+        hasBaseline: Boolean(baseline.entry),
+      },
+      diff,
+    };
+  }
+
+  function clearRosterDiffHighlights(doc) {
+    if (!doc) return 0;
+    let removed = 0;
+    const banner = doc.getElementById("ho-roster-diff-banner");
+    if (banner) {
+      banner.remove();
+      removed++;
+    }
+    doc.querySelectorAll('tr[data-ho-roster-missing-row="1"]').forEach((tr) => {
+      tr.remove();
+      removed++;
+    });
+    doc
+      .querySelectorAll(".ho-roster-diff-badge, .ho-roster-diff-subnote")
+      .forEach((el) => {
+        el.remove();
+        removed++;
+      });
+    doc.querySelectorAll("[data-ho-roster-row-mark]").forEach((tr) => {
+      tr.removeAttribute("data-ho-roster-row-mark");
+      if (tr.dataset.hoRosterPrevBg !== undefined) {
+        tr.style.backgroundColor = tr.dataset.hoRosterPrevBg;
+        delete tr.dataset.hoRosterPrevBg;
+      }
+      if (tr.dataset.hoRosterPrevBorder !== undefined) {
+        tr.style.borderLeft = tr.dataset.hoRosterPrevBorder;
+        delete tr.dataset.hoRosterPrevBorder;
+      }
+    });
+    return removed;
+  }
+
+  /**
+   * e-Okul sayfasındaki #dgListem tablosunda yeni gelen / tekrar aktif / adı değişen
+   * öğrencilerin yanına ve altına yüksek kontrastlı rozetler yerleştirir; listeden çıkan
+   * öğrencileri ise üst bilgi şeridi ve tablo altı bilgilendirme satırlarıyla gösterir.
+   * ASP.NET Form1 gönderimini ve sonraki liste çekimlerini kesinlikle etkilemez.
+   */
+  function renderRosterDiffHighlightsOnPage(doc, comparison, options) {
+    const opts = Object.assign({ showTopBanner: true }, options || {});
+    if (!doc || !comparison || !comparison.ok) {
+      return { ok: false, error: "Karşılaştırma sonucu bulunamadı." };
+    }
+    const table = findGradeTable(doc);
+    if (!table) {
+      return { ok: false, error: "e-Okul tablosu (#dgListem) bulunamadı." };
+    }
+
+    clearRosterDiffHighlights(doc);
+
+    const diff = comparison.diff;
+    const extracted = comparison.extracted;
+    const baseline = comparison.baseline || {};
+    const info = detectEokulPage(doc);
+    const { noColIdx, nameColIdx } = info.headerInfo;
+    const rows = getDirectTableRows(table);
+    const totalCols = Math.max(
+      rows.length > 0 ? getDirectRowCells(rows[0]).length : 3,
+      3
+    );
+
+    const newByNo = new Map((diff.newlyAdded || []).map((x) => [x.schoolNumber, x]));
+    const reactivatedByNo = new Map(
+      (diff.reactivated || []).map((x) => [x.schoolNumber, x])
+    );
+    const nameUpdatedByNo = new Map(
+      (diff.nameUpdated || []).map((x) => [x.schoolNumber, x])
+    );
+
+    let markedNewRows = 0;
+    let markedReactivatedRows = 0;
+    let markedNameUpdatedRows = 0;
+
+    if (diff.hadPrevious) {
+      for (let i = 1; i < rows.length; i++) {
+        const tr = rows[i];
+        const cells = getDirectRowCells(tr);
+        if (cells.length < 2) continue;
+        const rowNo = normalizeNo(readCleanCellText(cells[noColIdx]));
+        if (!rowNo) continue;
+        const nameCell = cells[nameColIdx];
+        if (!nameCell) continue;
+
+        const isNew = newByNo.get(rowNo);
+        const isReactivated = reactivatedByNo.get(rowNo);
+        const isNameChanged = nameUpdatedByNo.get(rowNo);
+        if (!isNew && !isReactivated && !isNameChanged) continue;
+
+        if (tr.dataset.hoRosterPrevBg === undefined) {
+          tr.dataset.hoRosterPrevBg = tr.style.backgroundColor || "";
+        }
+        if (tr.dataset.hoRosterPrevBorder === undefined) {
+          tr.dataset.hoRosterPrevBorder = tr.style.borderLeft || "";
+        }
+        tr.setAttribute("data-ho-roster-row-mark", "1");
+
+        const badge = doc.createElement("span");
+        badge.className = "ho-roster-diff-badge";
+
+        const sub = doc.createElement("div");
+        sub.className = "ho-roster-diff-subnote";
+        sub.style.cssText =
+          "margin-top:2px;font-size:10.5px;font-weight:700;font-family:system-ui,-apple-system,sans-serif;line-height:1.3;";
+
+        if (isNew) {
+          markedNewRows++;
+          tr.style.backgroundColor = "#ecfdf5";
+          tr.style.borderLeft = "4px solid #047857";
+          badge.textContent = "+ Yeni Öğrenci";
+          badge.style.cssText =
+            "display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;background:#047857;color:#ffffff;font-size:10px;font-weight:800;font-family:system-ui,-apple-system,sans-serif;vertical-align:middle;";
+          sub.textContent = `Önceki kayıtlı listede yoktu · Çekim: ${extracted.extractedDateTimeTr || extracted.extractedDateTr}`;
+          sub.style.color = "#065f46";
+        } else if (isReactivated) {
+          markedReactivatedRows++;
+          tr.style.backgroundColor = "#f0f9ff";
+          tr.style.borderLeft = "4px solid #0369a1";
+          badge.textContent = "↺ Tekrar Aktif";
+          badge.style.cssText =
+            "display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;background:#0369a1;color:#ffffff;font-size:10px;font-weight:800;font-family:system-ui,-apple-system,sans-serif;vertical-align:middle;";
+          sub.textContent = `Önceki kayıtta pasif/eksikti, listede tekrar aktif (${extracted.extractedDateTimeTr || extracted.extractedDateTr})`;
+          sub.style.color = "#075985";
+        } else if (isNameChanged) {
+          markedNameUpdatedRows++;
+          tr.style.backgroundColor = "#f5f3ff";
+          tr.style.borderLeft = "4px solid #6d28d9";
+          badge.textContent = "✎ Ad Güncellendi";
+          badge.style.cssText =
+            "display:inline-block;margin-left:6px;padding:1px 6px;border-radius:4px;background:#6d28d9;color:#ffffff;font-size:10px;font-weight:800;font-family:system-ui,-apple-system,sans-serif;vertical-align:middle;";
+          sub.textContent = isNameChanged.previousName
+            ? `Önceki yazım: ${isNameChanged.previousName}`
+            : "e-Okul yazımı güncellendi";
+          sub.style.color = "#5b21b6";
+        }
+
+        nameCell.appendChild(badge);
+        nameCell.appendChild(sub);
+      }
+
+      // Listeden çıkan öğrencileri tablonun altına silinmeden korunan bilgi satırları olarak ekle
+      const missingList = diff.missingPreserved || [];
+      if (missingList.length > 0 && rows.length > 0) {
+        let insertAnchor = rows[rows.length - 1];
+        for (const m of missingList) {
+          const mTr = doc.createElement("tr");
+          mTr.setAttribute("data-ho-roster-missing-row", "1");
+          mTr.style.cssText =
+            "background-color:#fffbeb;color:#78350f;font-family:system-ui,-apple-system,sans-serif;font-size:11.5px;border-left:4px solid #b45309;";
+
+          const tdNo = doc.createElement("td");
+          tdNo.style.cssText =
+            "padding:5px 6px;border:1px solid #f59e0b;font-weight:800;color:#78350f;text-align:center;";
+          tdNo.textContent = m.schoolNumber;
+          mTr.appendChild(tdNo);
+
+          const tdInfo = doc.createElement("td");
+          tdInfo.colSpan = Math.max(1, totalCols - 1);
+          tdInfo.style.cssText =
+            "padding:5px 8px;border:1px solid #f59e0b;color:#78350f;text-align:left;";
+
+          const pill = doc.createElement("span");
+          pill.textContent = "⚠ Listeden Çıkan (Silinmedi)";
+          pill.style.cssText =
+            "display:inline-block;margin-right:6px;padding:1px 6px;border-radius:4px;background:#b45309;color:#ffffff;font-size:10px;font-weight:800;vertical-align:middle;";
+
+          const nm = doc.createElement("strong");
+          nm.textContent = m.fullName;
+          nm.style.color = "#0f172a";
+
+          const note = doc.createElement("div");
+          note.textContent = m.statusNote;
+          note.style.cssText = "margin-top:2px;font-size:10.5px;font-weight:600;color:#78350f;";
+
+          tdInfo.appendChild(pill);
+          tdInfo.appendChild(nm);
+          tdInfo.appendChild(note);
+          mTr.appendChild(tdInfo);
+
+          insertAnchor.insertAdjacentElement("afterend", mTr);
+          insertAnchor = mTr;
+        }
+      }
+    }
+
+    if (opts.showTopBanner && table.parentNode) {
+      const banner = doc.createElement("div");
+      banner.id = "ho-roster-diff-banner";
+      const hasDiff = Boolean(diff.hasChanges);
+      const borderCol = !diff.hadPrevious
+        ? "#0369a1"
+        : hasDiff
+          ? "#b45309"
+          : "#047857";
+      const bgCol = !diff.hadPrevious
+        ? "#f0f9ff"
+        : hasDiff
+          ? "#fffbeb"
+          : "#ecfdf5";
+
+      banner.style.cssText = `display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;margin:6px 0;border-radius:8px;border:2px solid ${borderCol};background:${bgCol};color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;`;
+
+      const left = doc.createElement("div");
+      left.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
+
+      const titleBadge = doc.createElement("span");
+      titleBadge.textContent = !diff.hadPrevious
+        ? "📅 İlk Liste Çekimi"
+        : hasDiff
+          ? "🔔 Sınıf Listesinde Değişiklik Var"
+          : "✓ Sınıf Listesi Güncel (Değişiklik Yok)";
+      titleBadge.style.cssText = `padding:2px 7px;border-radius:5px;background:${borderCol};color:#ffffff;font-weight:800;font-size:11px;`;
+      left.appendChild(titleBadge);
+
+      const dateBadge = doc.createElement("span");
+      dateBadge.textContent = `Çekim Tarihi: ${extracted.extractedDateTimeTr || extracted.extractedDateTr}`;
+      dateBadge.style.cssText =
+        "padding:2px 7px;border-radius:5px;background:#ffffff;color:#0f172a;border:1px solid #94a3b8;font-weight:800;font-size:11px;";
+      left.appendChild(dateBadge);
+
+      if (diff.hadPrevious && baseline.referenceDateTimeTr) {
+        const refBadge = doc.createElement("span");
+        refBadge.textContent = `Kıyaslanan: ${baseline.sourceLabel} (${baseline.referenceDateTimeTr})`;
+        refBadge.style.cssText =
+          "padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#0f172a;font-weight:700;font-size:10.5px;";
+        left.appendChild(refBadge);
+      }
+
+      if (diff.hadPrevious) {
+        if (diff.newCount > 0) {
+          const bNew = doc.createElement("span");
+          bNew.textContent = `+${diff.newCount} Yeni Öğrenci`;
+          bNew.style.cssText =
+            "padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-weight:800;font-size:11px;";
+          left.appendChild(bNew);
+        }
+        if (diff.missingPreservedCount > 0) {
+          const bMiss = doc.createElement("span");
+          bMiss.textContent = `-${diff.missingPreservedCount} Listeden Çıkan (Silinmedi)`;
+          bMiss.style.cssText =
+            "padding:2px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-weight:800;font-size:11px;";
+          left.appendChild(bMiss);
+        }
+        if (diff.reactivatedCount > 0) {
+          const bRe = doc.createElement("span");
+          bRe.textContent = `↺ ${diff.reactivatedCount} Tekrar Aktif`;
+          bRe.style.cssText =
+            "padding:2px 7px;border-radius:5px;background:#0369a1;color:#ffffff;font-weight:800;font-size:11px;";
+          left.appendChild(bRe);
+        }
+        if (diff.nameUpdatedCount > 0) {
+          const bNm = doc.createElement("span");
+          bNm.textContent = `✎ ${diff.nameUpdatedCount} Ad Değişti`;
+          bNm.style.cssText =
+            "padding:2px 7px;border-radius:5px;background:#6d28d9;color:#ffffff;font-weight:800;font-size:11px;";
+          left.appendChild(bNm);
+        }
+      } else {
+        const bInit = doc.createElement("span");
+        bInit.textContent = `${extracted.studentCount} aktif öğrenci`;
+        bInit.style.cssText =
+          "padding:2px 6px;border-radius:5px;background:#e0f2fe;color:#075985;font-weight:800;font-size:11px;";
+        left.appendChild(bInit);
+      }
+
+      const closeBtn = doc.createElement("button");
+      closeBtn.type = "button";
+      closeBtn.id = "ho-roster-banner-close";
+      closeBtn.textContent = "✕ İşaretleri Kaldır";
+      closeBtn.style.cssText =
+        "padding:4px 9px;border-radius:6px;border:1px solid #64748b;background:#ffffff;color:#0f172a;font-size:11px;font-weight:800;cursor:pointer;";
+      closeBtn.addEventListener("click", () => clearRosterDiffHighlights(doc));
+
+      banner.appendChild(left);
+      banner.appendChild(closeBtn);
+      table.parentNode.insertBefore(banner, table);
+    }
+
+    return {
+      ok: true,
+      hadPrevious: diff.hadPrevious,
+      hasChanges: diff.hasChanges,
+      markedNewRows,
+      markedReactivatedRows,
+      markedNameUpdatedRows,
+      missingShownRows: (diff.missingPreserved || []).length,
+      extractedDateTimeTr: extracted.extractedDateTimeTr,
     };
   }
 
@@ -1948,9 +2355,15 @@
     areNamesCompatible,
     parseEokulClassLabel,
     formatDateTr,
+    formatTimeTr,
+    formatDateTimeTr,
     detectEokulPage,
     extractRosterFromPage,
     computeZeroLossRosterDiff,
+    resolveRosterBaselineEntry,
+    comparePageRosterWithStored,
+    renderRosterDiffHighlightsOnPage,
+    clearRosterDiffHighlights,
     fillScoresIntoPage,
     fillMultipleSlotsIntoPage,
     transferSingleCellScore,

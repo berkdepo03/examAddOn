@@ -89,28 +89,34 @@ Ana site (`ExamAndRead`) ve eklenti (`examAddOn`) iki ayrı GitHub deposunda ba�
 ## 4. Paket 2: Kayıpsız Öğrenci Listesi Paketi (`hizli-oku.eokul.roster-bundle`)
 
 **Yön:** `examAddOn` (Eklenti) → Hızlı Oku (Ana Site)  
-**Güncel Sürüm:** `1.0.0` · **Ana Site Desteği:** `1.0.0` (`v1.x`) + eski string etiketleri (`hizli-oku-eokul-roster-bundle-v1`, `hizli-oku-eokul-roster-v1`)  
+**Güncel Sürüm:** `1.1.0` (`v1.0.0` ile %100 geriye dönük uyumlu) · **Ana Site Desteği:** `v1.x` + eski string etiketleri (`hizli-oku-eokul-roster-bundle-v1`, `hizli-oku-eokul-roster-v1`)  
 **JSON Schema:** [`schemas/roster-bundle.v1.schema.json`](../schemas/roster-bundle.v1.schema.json)
 
-### Örnek (`v1.0.0` — %100 kurgusal örnek veri)
+### Sürüm Geçmişi (`roster-bundle`)
+- **`1.0.0`** *(examAddOn v1.2.0)*: İlk standartlaştırılmış kayıpsız liste paketi sözleşmesi (`extractedAt`, `extractedDateTr`).
+- **`1.1.0`** *(examAddOn v1.4.0)*: İsteğe bağlı çekim saat/tarih damgası (`extractedTimeTr`, `extractedDateTimeTr`, `exportedTimeTr`, `exportedDateTimeTr`), karşılaştırma referansı (`comparedAgainstSource`, `comparedAgainstDateTimeTr`), değişiklik durumu (`hasChanges`, `diffSummary`) ve son çekim geçmişi (`pullHistory`) eklendi.
+
+### Örnek (`v1.1.0` — %100 kurgusal örnek veri)
 ```json
 {
   "format": "hizli-oku.eokul.roster-bundle",
-  "schemaVersion": "1.0.0",
+  "schemaVersion": "1.1.0",
   "contractMajor": 1,
   "producer": {
     "name": "examAddOn",
-    "extensionVersion": "1.2.0"
+    "extensionVersion": "1.4.0"
   },
   "bridgeProtocolVersion": "1.1.0",
   "nonDestructivePolicy": "NEVER_DELETE_MISSING_STUDENTS",
-  "exportedAt": "2026-12-28T19:30:00.000Z",
+  "exportedAt": "2026-12-28T17:40:00.000Z",
   "exportedDateTr": "28.12.2026",
+  "exportedTimeTr": "20:40",
+  "exportedDateTimeTr": "28.12.2026 20:40",
   "classCount": 1,
   "classes": [
     {
       "format": "hizli-oku.eokul.roster-class",
-      "schemaVersion": "1.0.0",
+      "schemaVersion": "1.1.0",
       "classKey": "6-e",
       "className": "6-E",
       "canonicalClassKey": "6-e",
@@ -118,6 +124,11 @@ Ana site (`ExamAndRead`) ve eklenti (`examAddOn`) iki ayrı GitHub deposunda ba�
       "gradeLevel": "6. Sınıf",
       "sectionLetter": "E",
       "lessonName": "BİLİŞİM TEKNOLOJİLERİ VE YAZILIM",
+      "extractedAt": "2026-12-28T17:40:00.000Z",
+      "extractedDateTr": "28.12.2026",
+      "extractedTimeTr": "20:40",
+      "extractedDateTimeTr": "28.12.2026 20:40",
+      "hasChanges": false,
       "studentCount": 1,
       "students": [
         {

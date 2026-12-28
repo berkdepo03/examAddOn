@@ -22,7 +22,8 @@
   </nav>
 
   <main class="body">
-    <div id="global-msg" class="box hidden"></div>
+    <div id="roster-top-banner" class="box hidden" style="margin-bottom:8px"></div>
+    <div id="global-msg" class="box hidden" style="margin-bottom:8px"></div>
 
     <!-- SEKME 1: NOT AKTAR -->
     <section id="pane-scores" class="pane">
@@ -76,14 +77,18 @@
       <div id="fill-result-box" class="box hidden"></div>
     </section>
 
-    <!-- SEKME 2: ÖĞRENCİ LİSTESİ ÇEK (KAYIPSIZ) -->
+    <!-- SEKME 2: ÖĞRENCİ LİSTESİ ÇEK (KAYIPSIZ & TARİHLİ) -->
     <section id="pane-roster" class="pane hidden">
       <div class="box">
-        <strong>Kayıpsız Koruma Kuralı:</strong> e-Okul'dan yeni liste çekildiğinde önceki listede olup yeni listede bulunmayan öğrenciler <strong>ASLA silinmez</strong>; pasif uyarı ve açıklama notuyla korunur.
+        <strong>Tarihli &amp; Kayıpsız Liste Takibi:</strong> Her çekimde tarih-saat kaydedilir; önceki listede olup yeni listede bulunmayan öğrenciler <strong>ASLA silinmez</strong>, yeni gelen ve listeden çıkan öğrenciler hem burada hem e-Okul sayfasında işaretlenir.
       </div>
 
       <div class="btn-row">
-        <button type="button" id="btn-pull-eokul-roster" class="btn btn-sky">Aktif e-Okul Sınıf Listesini Çek</button>
+        <button type="button" id="btn-pull-eokul-roster" class="btn btn-sky">⬇ Listeyi Çek &amp; Tarihle Kaydet</button>
+      </div>
+      <div class="btn-row">
+        <button type="button" id="btn-compare-eokul-roster" class="btn">🔍 Kayıtlı Liste İle Karşılaştır</button>
+        <button type="button" id="btn-clear-roster-marks" class="btn">✕ İşaretleri Temizle</button>
       </div>
 
       <div id="roster-diff-box" class="box hidden"></div>

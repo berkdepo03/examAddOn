@@ -1,10 +1,10 @@
-HIZLI OKU <-> e-OKUL TARAYICI EKLENTISI (examAddOn v1.3.0 — Chrome / Edge / Firefox MV3 & Violentmonkey)
+HIZLI OKU <-> e-OKUL TARAYICI EKLENTISI (examAddOn v1.4.0 — Chrome / Edge / Firefox MV3 & Violentmonkey)
 Depo: https://github.com/berkdepo03/examAddOn
 ================================================================================
 
 DESTEKLENEN JSON VERI SOZLESMESI
 - Puan Paketi (Hizli Oku -> Eklenti): hizli-oku.eokul.score-packet (v1.0.0 - v1.1.0, Ana Surum v1)
-- Liste Paketi (Eklenti -> Hizli Oku): hizli-oku.eokul.roster-bundle (v1.0.0, Ana Surum v1)
+- Liste Paketi (Eklenti -> Hizli Oku): hizli-oku.eokul.roster-bundle (v1.1.0, Ana Surum v1)
 - Canli Kopru Protokolu: HIZLI_OKU_EOKUL_BRIDGE_V1 (v1.1.0)
 
 KURULUM - GOOGLE CHROME / MICROSOFT EDGE
