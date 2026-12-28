@@ -14,7 +14,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.7.0";
+  const EXTENSION_VERSION = "1.7.1";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -2216,11 +2216,446 @@
   }
 
   /**
+   * Seçici Olası Aynı Öğrenci Algılama Motoru:
+   * Yalnızca ad/soyad benzerliği, soyad + ad benzerliği, aynı numara (farklı yazım)
+   * veya tek rakam yakın numara + isim benzerliği olan çiftleri 1-e-1 eşleştirir.
+   * İlgisiz farklı öğrenciler için asla gereksiz birleştirme önerisi oluşturmaz.
+   */
+  function evaluateRosterMergePairSimilarity(oldStu, incStu) {
+    const noA = normalizeNo(oldStu && (oldStu.schoolNumber || oldStu.studentNumber || oldStu.no));
+    const noB = normalizeNo(incStu && (incStu.schoolNumber || incStu.studentNumber || incStu.no));
+    const nameA = String((oldStu && (oldStu.fullName || oldStu.name)) || "").trim();
+    const nameB = String((incStu && (incStu.fullName || incStu.name)) || "").trim();
+    const foldedA = asciiFoldTr(nameA);
+    const foldedB = asciiFoldTr(nameB);
+    if (!foldedA || !foldedB) return null;
+
+    const compactA = foldedA.replace(/\s+/g, "");
+    const compactB = foldedB.replace(/\s+/g, "");
+    const fullSim = computeStrSim(compactA, compactB);
+
+    const tokA = foldedA.split(" ").filter((t) => t.length >= 2);
+    const tokB = foldedB.split(" ").filter((t) => t.length >= 2);
+    const surA = tokA.length >= 2 ? tokA[tokA.length - 1] : "";
+    const surB = tokB.length >= 2 ? tokB[tokB.length - 1] : "";
+    const givenA = tokA.length >= 2 ? tokA.slice(0, -1) : tokA;
+    const givenB = tokB.length >= 2 ? tokB.slice(0, -1) : tokB;
+
+    const surnameSim = surA && surB ? computeStrSim(surA, surB) : 0;
+    const givenJoinedSim =
+      givenA.length > 0 && givenB.length > 0
+        ? computeStrSim(givenA.join(""), givenB.join(""))
+        : 0;
+
+    let bestGivenTokenSim = 0;
+    for (const ga of givenA) {
+      for (const gb of givenB) {
+        let s = computeStrSim(ga, gb);
+        if (Math.min(ga.length, gb.length) >= 4 && (ga.startsWith(gb) || gb.startsWith(ga))) {
+          s = Math.max(s, 0.85);
+        }
+        if (s > bestGivenTokenSim) bestGivenTokenSim = s;
+      }
+    }
+
+    const namesCompat = areNamesCompatible(nameA, nameB);
+    const sameNo = Boolean(noA && noB && noA === noB);
+    const bothDigits = /^\d+$/.test(noA) && /^\d+$/.test(noB);
+    const numDist = bothDigits && noA !== noB ? computeDamerauLevenshtein(noA, noB) : 99;
+    const nearNo =
+      bothDigits && noA !== noB && numDist === 1 && Math.min(noA.length, noB.length) >= 3;
+
+    if (sameNo) {
+      return {
+        score: 96,
+        reasonCode: "SAME_NUM_NAME_CHANGED",
+        reasonLabel: "Aynı Okul No · Ad/Soyad Güncellenmiş",
+        similarityPercent: Math.max(60, Math.round(fullSim * 100)),
+      };
+    }
+
+    if (compactA === compactB || (namesCompat && fullSim >= 0.88)) {
+      return {
+        score: 98,
+        reasonCode: "EXACT_NAME_NUM_CHANGED",
+        reasonLabel: "Aynı Ad Soyad · Numara Değişmiş",
+        similarityPercent: Math.min(100, Math.round(Math.max(fullSim, 0.96) * 100)),
+      };
+    }
+
+    if (
+      namesCompat ||
+      (surnameSim >= 0.85 &&
+        surA.length >= 3 &&
+        surB.length >= 3 &&
+        (givenJoinedSim >= 0.58 || bestGivenTokenSim >= 0.78)) ||
+      (fullSim >= 0.78 && Math.min(compactA.length, compactB.length) >= 6)
+    ) {
+      const pct = Math.min(
+        97,
+        Math.round(
+          Math.max(fullSim, (surnameSim + Math.max(givenJoinedSim, bestGivenTokenSim)) / 2) * 100
+        )
+      );
+      return {
+        score: 82 + Math.round(fullSim * 12),
+        reasonCode: "SIMILAR_NAME_NUM_CHANGED",
+        reasonLabel:
+          surnameSim >= 0.85
+            ? "Aynı/Benzer Soyad ve Ad · Numara Farklı"
+            : "Benzer Ad Soyad · Numara Farklı",
+        similarityPercent: Math.max(75, pct),
+      };
+    }
+
+    if (
+      nearNo &&
+      (surnameSim >= 0.7 ||
+        bestGivenTokenSim >= 0.72 ||
+        givenJoinedSim >= 0.68 ||
+        fullSim >= 0.65)
+    ) {
+      const pct = Math.min(
+        92,
+        Math.round(Math.max(fullSim, surnameSim, bestGivenTokenSim) * 100)
+      );
+      return {
+        score: 76 + Math.round(fullSim * 10),
+        reasonCode: "NEAR_NUM_AND_NAME_SIMILARITY",
+        reasonLabel: "Yakın Okul No · Benzer İsim/Soyisim",
+        similarityPercent: Math.max(70, pct),
+      };
+    }
+
+    return null;
+  }
+
+  function detectPotentialRosterMergeCandidates(
+    missingPreserved,
+    newlyAdded,
+    existingApprovedMerges
+  ) {
+    const outList = Array.isArray(missingPreserved) ? missingPreserved : [];
+    const incList = Array.isArray(newlyAdded) ? newlyAdded : [];
+    if (outList.length === 0 || incList.length === 0) return [];
+
+    const alreadyMergedPairs = new Set();
+    if (Array.isArray(existingApprovedMerges)) {
+      for (const m of existingApprovedMerges) {
+        const oN = normalizeNo(m && m.oldStudentNumber);
+        const nN = normalizeNo(m && m.newStudentNumber);
+        if (oN && nN) alreadyMergedPairs.add(`${oN}__${nN}`);
+      }
+    }
+
+    const scoredPairs = [];
+    for (const outStu of outList) {
+      const oldNo = normalizeNo(outStu && (outStu.schoolNumber || outStu.studentNumber));
+      if (!oldNo) continue;
+      for (const incStu of incList) {
+        const incNo = normalizeNo(incStu && (incStu.schoolNumber || incStu.studentNumber));
+        if (!incNo) continue;
+        if (alreadyMergedPairs.has(`${oldNo}__${incNo}`)) continue;
+        const evalRes = evaluateRosterMergePairSimilarity(outStu, incStu);
+        if (evalRes) {
+          scoredPairs.push({
+            oldStu: outStu,
+            incStu,
+            oldNo,
+            incNo,
+            evalRes,
+          });
+        }
+      }
+    }
+
+    scoredPairs.sort((a, b) => {
+      if (b.evalRes.score !== a.evalRes.score) return b.evalRes.score - a.evalRes.score;
+      return b.evalRes.similarityPercent - a.evalRes.similarityPercent;
+    });
+
+    const usedOldNos = new Set();
+    const usedNewNos = new Set();
+    const candidates = [];
+    for (const p of scoredPairs) {
+      if (usedOldNos.has(p.oldNo) || usedNewNos.has(p.incNo)) continue;
+      usedOldNos.add(p.oldNo);
+      usedNewNos.add(p.incNo);
+      candidates.push({
+        candidateId: `merge:${p.oldNo}->${p.incNo}`,
+        oldStudentNumber: String(p.oldStu.schoolNumber || p.oldStu.studentNumber || p.oldNo).trim(),
+        oldFullName: String(p.oldStu.fullName || p.oldStu.name || "").trim(),
+        incomingStudentNumber: String(p.incStu.schoolNumber || p.incStu.studentNumber || p.incNo).trim(),
+        incomingFullName: String(p.incStu.fullName || p.incStu.name || "").trim(),
+        reasonCode: p.evalRes.reasonCode,
+        reasonLabel: p.evalRes.reasonLabel,
+        similarityPercent: p.evalRes.similarityPercent,
+      });
+    }
+    return candidates;
+  }
+
+  /**
+   * Öğretmenin eklenti içinde onayladığı öğrenci birleştirmesini tek adımda:
+   * 1) Çekilmiş sınıf listesi kaydına (`pulledRecord`, `approvedMerges` dahil),
+   * 2) Hızlı Oku referans listesine (`siteRosterRecord`),
+   * 3) Eklentide yüklü tüm not paketlerine (`scorePacketsBySlot`)
+   * kayıpsız olarak uygular (eski not ve geçmiş verileri korunur).
+   */
+  function applyApprovedStudentMergeToData(params) {
+    const p = params || {};
+    const cand = p.candidate || {};
+    const oldNo = normalizeNo(cand.oldStudentNumber);
+    const newNo = normalizeNo(cand.incomingStudentNumber || cand.newStudentNumber);
+    const oldName = String(cand.oldFullName || "").trim();
+    const newName = String(cand.incomingFullName || cand.newFullName || oldName).trim();
+    if (!oldNo || !newNo || !newName) {
+      return {
+        ok: false,
+        error: "Birleştirme için geçerli eski/yeni numara ve ad soyad bilgisi eksik.",
+      };
+    }
+
+    const nowDate = p.mergedAtIso ? new Date(p.mergedAtIso) : new Date();
+    const mergedAt = Number.isFinite(nowDate.getTime())
+      ? nowDate.toISOString()
+      : new Date().toISOString();
+    const dateTr = formatDateTimeTr(nowDate);
+    const rawClassKey =
+      p.classKey ||
+      (p.pulledRecord && (p.pulledRecord.canonicalClassKey || p.pulledRecord.classKey)) ||
+      p.className ||
+      "";
+    const classKey = rawClassKey
+      ? parseEokulClassLabel(rawClassKey).canonicalKey || asciiFoldTr(rawClassKey)
+      : "";
+
+    const mergeInstruction = {
+      oldStudentNumber: oldNo,
+      oldFullName: oldName,
+      newStudentNumber: newNo,
+      newFullName: newName,
+      reasonLabel: cand.reasonLabel || "Öğretmen Onaylı Birleştirme",
+      mergedAt,
+    };
+
+    // 1) Çekilmiş sınıf listesi kaydını güncelle (approvedMerges kaydı Hızlı Oku'ya da aktarılır)
+    let nextPulled = p.pulledRecord ? Object.assign({}, p.pulledRecord) : null;
+    if (nextPulled) {
+      const prevMerges = Array.isArray(nextPulled.approvedMerges)
+        ? nextPulled.approvedMerges.slice()
+        : [];
+      const dupIdx = prevMerges.findIndex(
+        (m) =>
+          normalizeNo(m && m.oldStudentNumber) === oldNo &&
+          normalizeNo(m && m.newStudentNumber) === newNo
+      );
+      if (dupIdx >= 0) prevMerges[dupIdx] = mergeInstruction;
+      else prevMerges.push(mergeInstruction);
+      nextPulled.approvedMerges = prevMerges;
+
+      const prevMissing = Array.isArray(nextPulled.missingPreserved)
+        ? nextPulled.missingPreserved
+        : [];
+      const nextMissing = prevMissing.filter(
+        (m) => normalizeNo(m && (m.schoolNumber || m.studentNumber)) !== oldNo
+      );
+
+      const prevNew = Array.isArray(nextPulled.newlyAdded) ? nextPulled.newlyAdded : [];
+      const matchedNewItem = prevNew.find(
+        (n) => normalizeNo(n && (n.schoolNumber || n.studentNumber)) === newNo
+      );
+      const nextNew = prevNew.filter(
+        (n) => normalizeNo(n && (n.schoolNumber || n.studentNumber)) !== newNo
+      );
+
+      const mergedNote = `Öğretmen onayıyla e-Okul güncel kaydıyla birleştirildi (Eski: ${oldNo} ${oldName} → Güncel: ${newNo} ${newName} · ${dateTr}).`;
+      const prevMergedList = Array.isArray(nextPulled.mergedNonDestructiveList)
+        ? nextPulled.mergedNonDestructiveList
+        : [];
+      let foundNewInMerged = false;
+      const nextMergedList = [];
+      for (const item of prevMergedList) {
+        const iNo = normalizeNo(item && (item.schoolNumber || item.studentNumber));
+        if (iNo === oldNo && oldNo !== newNo) {
+          continue;
+        }
+        if (iNo === newNo) {
+          foundNewInMerged = true;
+          nextMergedList.push(
+            Object.assign({}, item, {
+              schoolNumber: newNo,
+              fullName: newName,
+              previousNumber: oldNo,
+              previousName: oldName,
+              syncStatus: "MERGED_UPDATED",
+              statusNote: mergedNote,
+            })
+          );
+        } else {
+          nextMergedList.push(item);
+        }
+      }
+      if (!foundNewInMerged) {
+        nextMergedList.push(
+          Object.assign({}, matchedNewItem || {}, {
+            schoolNumber: newNo,
+            fullName: newName,
+            className: (matchedNewItem && matchedNewItem.className) || nextPulled.className || "",
+            previousNumber: oldNo,
+            previousName: oldName,
+            syncStatus: "MERGED_UPDATED",
+            statusNote: mergedNote,
+          })
+        );
+      }
+      nextMergedList.sort((a, b) => {
+        const na = Number(normalizeNo(a && a.schoolNumber));
+        const nb = Number(normalizeNo(b && b.schoolNumber));
+        if (Number.isFinite(na) && Number.isFinite(nb) && na !== nb) return na - nb;
+        return String((a && a.schoolNumber) || "").localeCompare(
+          String((b && b.schoolNumber) || ""),
+          "tr",
+          { numeric: true }
+        );
+      });
+
+      const remainingCands = detectPotentialRosterMergeCandidates(
+        nextMissing,
+        nextNew,
+        prevMerges
+      );
+
+      const prevSummary = nextPulled.diffSummary || {};
+      const nextHasChanges =
+        Boolean(prevSummary.hadPrevious) &&
+        (nextNew.length > 0 ||
+          nextMissing.length > 0 ||
+          (prevSummary.reactivatedCount || 0) > 0 ||
+          (prevSummary.nameUpdatedCount || 0) > 0);
+
+      nextPulled.missingPreserved = nextMissing;
+      nextPulled.newlyAdded = nextNew;
+      nextPulled.mergedNonDestructiveList = nextMergedList;
+      nextPulled.potentialMergeCandidates = remainingCands;
+      nextPulled.hasChanges = nextHasChanges;
+      nextPulled.diffSummary = Object.assign({}, prevSummary, {
+        hasChanges: nextHasChanges,
+        keptCount: (prevSummary.keptCount || 0) + 1,
+        newCount: nextNew.length,
+        missingPreservedCount: nextMissing.length,
+        mergedCount: prevMerges.length,
+        potentialMergeCount: remainingCands.length,
+      });
+    }
+
+    // 2) Hızlı Oku referans sınıf listesi varsa (hoSiteRostersByClass) orada da numara/ad güncelle
+    let nextSite = p.siteRosterRecord ? Object.assign({}, p.siteRosterRecord) : null;
+    if (nextSite && Array.isArray(nextSite.students)) {
+      let updatedSite = false;
+      nextSite.students = nextSite.students.map((st) => {
+        const sNo = normalizeNo(st && (st.schoolNumber || st.studentNumber || st.no));
+        if (sNo === oldNo) {
+          updatedSite = true;
+          return Object.assign({}, st, {
+            schoolNumber: newNo,
+            studentNumber: newNo,
+            fullName: newName,
+          });
+        }
+        return st;
+      });
+      if (Array.isArray(nextSite.mergedNonDestructiveList)) {
+        nextSite.mergedNonDestructiveList = nextSite.mergedNonDestructiveList.map((st) => {
+          const sNo = normalizeNo(st && (st.schoolNumber || st.studentNumber || st.no));
+          if (sNo === oldNo) {
+            return Object.assign({}, st, {
+              schoolNumber: newNo,
+              studentNumber: newNo,
+              fullName: newName,
+            });
+          }
+          return st;
+        });
+      }
+      if (updatedSite) {
+        nextSite.updatedAt = mergedAt;
+      }
+    }
+
+    // 3) Eklentide yüklü not paketleri (hoScorePacketsBySlot) varsa ilgili öğrencinin numara/adını anında güncelle!
+    const rawSlotMap = p.scorePacketsBySlot || {};
+    const nextScorePacketsBySlot = {};
+    let updatedScoreRowCount = 0;
+    const updatedScoreSlots = [];
+    const oldFoldCompact = asciiFoldTr(oldName).replace(/\s+/g, "");
+
+    for (const [slotKey, pkt] of Object.entries(rawSlotMap)) {
+      if (!pkt || !Array.isArray(pkt.rows)) {
+        nextScorePacketsBySlot[slotKey] = pkt;
+        continue;
+      }
+      let slotChanged = false;
+      const nextRows = pkt.rows.map((r) => {
+        if (!r) return r;
+        const rClassRaw = String(r.className || "").trim();
+        const rClassKey = rClassRaw
+          ? parseEokulClassLabel(rClassRaw).canonicalKey || asciiFoldTr(rClassRaw)
+          : "";
+        const classMatches = !classKey || !rClassKey || rClassKey === classKey;
+        if (!classMatches) return r;
+
+        const rNo = normalizeNo(r.schoolNumber || r.studentNumber || r.no);
+        const rNameCompact = asciiFoldTr(r.fullName || r.name || "").replace(/\s+/g, "");
+        const matchedByNo = rNo === oldNo;
+        const matchedByExactName =
+          !matchedByNo &&
+          oldFoldCompact.length >= 5 &&
+          rNameCompact === oldFoldCompact &&
+          rNo !== newNo;
+
+        if (matchedByNo || matchedByExactName) {
+          slotChanged = true;
+          updatedScoreRowCount++;
+          return Object.assign({}, r, {
+            schoolNumber: newNo,
+            fullName: newName,
+          });
+        }
+        return r;
+      });
+
+      if (slotChanged) {
+        updatedScoreSlots.push(slotKey);
+        nextScorePacketsBySlot[slotKey] = Object.assign({}, pkt, { rows: nextRows });
+      } else {
+        nextScorePacketsBySlot[slotKey] = pkt;
+      }
+    }
+
+    return {
+      ok: true,
+      mergeInstruction,
+      pulledRecord: nextPulled,
+      siteRosterRecord: nextSite,
+      scorePacketsBySlot: nextScorePacketsBySlot,
+      updatedScoreRowCount,
+      updatedScoreSlots,
+    };
+  }
+
+  /**
    * Kayıpsız Öğrenci Listesi Karşılaştırma Motoru (Eklenti İçi Koruma):
    * - Önceki listede (veya Hızlı Oku'da) bulunan ama güncel e-Okul listesinde görünmeyen
    *   öğrencileri ASLA silmez; `MISSING_FROM_EOKUL` durumu ve açık açıklama notuyla korur.
    */
-  function computeZeroLossRosterDiff(prevStudents, incomingStudents, classLabel, dateTr) {
+  function computeZeroLossRosterDiff(
+    prevStudents,
+    incomingStudents,
+    classLabel,
+    dateTr,
+    existingApprovedMerges
+  ) {
     const stamp = dateTr || formatDateTr(new Date());
     const prevList = Array.isArray(prevStudents) ? prevStudents : [];
     const nextList = Array.isArray(incomingStudents) ? incomingStudents : [];
@@ -2239,6 +2674,7 @@
     }
 
     const seenIncomingNos = new Set();
+    const matchedPrevNos = new Set();
     const keptActive = [];
     const newlyAdded = [];
     const reactivated = [];
@@ -2254,6 +2690,7 @@
 
       const prev = prevByNo.get(k);
       if (prev && areNamesCompatible(prev.fullName, cleanName)) {
+        matchedPrevNos.add(k);
         const wasMissingOrPassive =
           prev.existingStatus === "passive" ||
           prev.existingStatus === "MISSING_FROM_EOKUL";
@@ -2293,7 +2730,7 @@
     const missingPreserved = [];
     if (hadPrevious) {
       for (const [k, prev] of prevByNo.entries()) {
-        if (seenIncomingNos.has(k)) continue;
+        if (matchedPrevNos.has(k)) continue;
         missingPreserved.push({
           schoolNumber: prev.schoolNumber,
           fullName: prev.fullName,
@@ -2304,6 +2741,14 @@
         });
       }
     }
+
+    const potentialMergeCandidates = hadPrevious
+      ? detectPotentialRosterMergeCandidates(
+          missingPreserved,
+          newlyAdded,
+          existingApprovedMerges
+        )
+      : [];
 
     const mergedNonDestructiveList = [
       ...keptActive,
@@ -2335,11 +2780,13 @@
       reactivatedCount: reactivated.length,
       nameUpdatedCount: nameUpdated.length,
       missingPreservedCount: missingPreserved.length,
+      potentialMergeCount: potentialMergeCandidates.length,
       keptActive,
       newlyAdded,
       reactivated,
       nameUpdated,
       missingPreserved,
+      potentialMergeCandidates,
       mergedNonDestructiveList,
     };
   }
@@ -2405,11 +2852,14 @@
     const prevStudents = baseline.entry
       ? baseline.entry.mergedNonDestructiveList || baseline.entry.students || []
       : [];
+    const existingApprovedMerges =
+      (pulledMap && pulledMap[classKey] && pulledMap[classKey].approvedMerges) || [];
     const diff = computeZeroLossRosterDiff(
       prevStudents,
       extracted.students,
       extracted.className,
-      extracted.extractedDateTimeTr
+      extracted.extractedDateTimeTr,
+      existingApprovedMerges
     );
     return {
       ok: true,
@@ -4283,6 +4733,8 @@
     detectEokulPage,
     extractRosterFromPage,
     summarizePacketClasses,
+    detectPotentialRosterMergeCandidates,
+    applyApprovedStudentMergeToData,
     computeZeroLossRosterDiff,
     resolveRosterBaselineEntry,
     comparePageRosterWithStored,

@@ -2,6 +2,17 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.7.1] - 2026-12-29
+### Öğretmen Onaylı Öğrenci Birleştirme (İsim/Soyad/Numara Benzerliği) & Eklenti İçi Anında Liste / Not Güncelleme
+- **Seçici Olası Aynı Öğrenci Algılama Motoru (`detectPotentialRosterMergeCandidates`, `computeZeroLossRosterDiff`):**
+  - Güncel e-Okul listesi mevcut liste ile karşılaştırıldığında yalnızca **aynı/benzer ad-soyad (numara değişmiş)**, **aynı numara (ad-soyad güncellenmiş)** veya **tek rakam yakın numara + kısmi isim/soyisim benzerliği** taşıyan öğrenci çiftleri tespit edilir; ilgisiz farklı öğrenciler için asla gereksiz birleştirme önerisi gösterilmez.
+- **Eklenti İçi Anında Birleştirme & Yüklü Not Paketlerini Güncelleme (`applyApprovedStudentMergeToData`, `content-eokul.js`, `popup.js`):**
+  - Hem yüzen paneldeki üst uyarı ve `👥 Liste Çek` sekmesinde hem de tarayıcı eklenti penceresinde (`popup.js`) tespit edilen olası aynı öğrenci çiftleri için **`✓ Birleştir`** / **`✕ Farklı`** öğretmen onay kartı sunulur.
+  - Öğretmen **`✓ Birleştir`** onayını verdiğinde:
+    1. Eklenti içindeki çekilmiş sınıf listesi (`hoPulledRostersByClass`) ve Hızlı Oku referans listesi (`hoSiteRostersByClass`) e-Okul'dan gelen en güncel numara ve ad-soyad ile anında güncellenir; öğrenci hem "Yeni" hem "Çıkan" uyarısından çıkarılır.
+    2. Eklentide o sınıfa ait yüklü not paketleri (`hoScorePacketsBySlot` / `hoScorePacket`) varsa ilgili öğrencinin okul numarası ve ad-soyadı anında güncellenir ve e-Okul satır altı önizlemesi yenilenerek notların güncel numarayla eşleşmesi sağlanır.
+    3. Onaylanan birleştirme kaydı (`approvedMerges`) indirilen/aktarılan sınıf listesi JSON paketinin içine eklenir ve öğretmene güncel sınıf listesini Hızlı Oku'ya aktarması gerektiği açıkça hatırlatılır.
+
 ## [1.7.0] - 2026-12-29
 ### Çoklu Sınıf Puan Koruma, Salt-Önizleme Güvenliği (`✓ Aynı` / `⚠ Farklı`) & Yeni `📋 OYSS Not Aktar` Sekmesi
 - **Hatalı "Bu sınıf için not bulunmamaktadır" Uyarısının Kökten Giderilmesi (`mergeScorePacketsByClass`, `renderInlinePreviewRows`):**

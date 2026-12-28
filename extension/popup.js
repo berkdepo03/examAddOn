@@ -38,6 +38,7 @@
     progressMap: {},
     crawlState: null,
     preferredCrawlLesson: "",
+    dismissedMergeIdsByClass: {},
     lastDiff: null,
   };
 
@@ -310,6 +311,35 @@
         .slice(0, 3)
         .map((x) => `${x.schoolNumber} ${x.fullName}`)
         .join(", ");
+      const dismissed = (state.dismissedMergeIdsByClass && state.dismissedMergeIdsByClass[cmp.classKey]) || [];
+      const mergeCands = (d.potentialMergeCandidates || []).filter(
+        (c) => c && c.candidateId && !dismissed.includes(c.candidateId)
+      );
+      const mergeBoxHtml =
+        mergeCands.length > 0
+          ? `<div style="margin-top:6px;padding:6px 7px;border-radius:7px;background:#f0f9ff;border:2px solid #0284c7;color:#0f172a">
+               <div style="font-size:11px;font-weight:800;color:#0c4a6e">🔎 Olası Aynı Öğrenci — Birleştirme Onayı (${mergeCands.length})</div>
+               <div style="font-size:10px;color:#334155;margin-top:2px">Onaylarsanız eklenti listesi ve yüklü notlar anında e-Okul güncel kaydıyla birleştirilir.</div>
+               ${mergeCands
+                 .map(
+                   (c) => `<div style="background:#ffffff;border:1px solid #38bdf8;border-radius:6px;padding:5px 6px;margin-top:4px">
+                     <div style="font-size:10.5px;font-weight:700;color:#0f172a">
+                       <span style="color:#9f1239">Eski: ${escapeHtml(c.oldStudentNumber)} · ${escapeHtml(c.oldFullName)}</span>
+                       <span> → </span>
+                       <span style="color:#065f46">Güncel: ${escapeHtml(c.incomingStudentNumber)} · ${escapeHtml(c.incomingFullName)}</span>
+                     </div>
+                     <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px;margin-top:4px">
+                       <span class="chip" style="background:#e0f2fe;color:#0c4a6e">${escapeHtml(c.reasonLabel)} (%${c.similarityPercent})</span>
+                       <div style="display:flex;gap:4px">
+                         <button type="button" class="btn btn-primary" data-popup-merge-approve="${escapeHtml(c.candidateId)}" style="flex:0 0 auto;padding:2px 7px;font-size:10px">✓ Birleştir</button>
+                         <button type="button" class="btn" data-popup-merge-dismiss="${escapeHtml(c.candidateId)}" style="flex:0 0 auto;padding:2px 6px;font-size:10px">✕ Farklı</button>
+                       </div>
+                     </div>
+                   </div>`
+                 )
+                 .join("")}
+             </div>`
+          : "";
       el.className = "box warn";
       el.innerHTML = `
         <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px">
@@ -323,10 +353,51 @@
         </div>
         ${newPrev ? `<div style="margin-top:4px;font-size:11px"><strong>Yeni:</strong> ${escapeHtml(newPrev)}${d.newCount > 3 ? ` (+${d.newCount - 3})` : ""}</div>` : ""}
         ${missPrev ? `<div style="margin-top:2px;font-size:11px"><strong>Çıkan:</strong> ${escapeHtml(missPrev)}${d.missingPreservedCount > 3 ? ` (+${d.missingPreservedCount - 3})` : ""}</div>` : ""}
+        ${mergeBoxHtml}
       `;
+      el.querySelectorAll("[data-popup-merge-approve]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const cid = btn.getAttribute("data-popup-merge-approve") || "";
+          const cand = mergeCands.find((c) => c.candidateId === cid);
+          if (!cand || !state.activeTab || !state.activeTab.id) return;
+          const res = await sendTabMessage(state.activeTab.id, {
+            type: "EOKUL_APPROVE_ROSTER_MERGE",
+            classKey: cmp.classKey,
+            candidate: cand,
+          });
+          if (res && res.ok) {
+            showGlobalMsg(
+              `${res.notice || "Birleştirme uygulandı."} Güncel listeyi Hızlı Oku'ya aktarmayı unutmayın.`,
+              "ok"
+            );
+            await hydrate();
+          } else {
+            showGlobalMsg((res && res.error) || "Birleştirme uygulanamadı.", "err");
+          }
+        });
+      });
+      el.querySelectorAll("[data-popup-merge-dismiss]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const cid = btn.getAttribute("data-popup-merge-dismiss") || "";
+          if (!cid) return;
+          const prevList = state.dismissedMergeIdsByClass[cmp.classKey] || [];
+          if (!prevList.includes(cid)) {
+            state.dismissedMergeIdsByClass[cmp.classKey] = [...prevList, cid];
+          }
+          if (state.activeTab && state.activeTab.id) {
+            await sendTabMessage(state.activeTab.id, {
+              type: "EOKUL_DISMISS_ROSTER_MERGE",
+              classKey: cmp.classKey,
+              candidateId: cid,
+            });
+          }
+          renderTopRosterBanner();
+        });
+      });
     } else if (d.hadPrevious) {
+      const mergedCnt = savedRec && Array.isArray(savedRec.approvedMerges) ? savedRec.approvedMerges.length : 0;
       el.className = "box ok";
-      el.innerHTML = `<strong>✓ ${wasAuto ? "Otomatik Çekildi — Değişiklik Yok" : "Sınıf Listesi Güncel — Değişiklik Yok"}</strong>${lastDate ? ` <span class="chip">📅 ${escapeHtml(lastDate)}</span>` : ""}<div style="font-size:11px;margin-top:2px">${escapeHtml(cmp.extracted.className)} (${d.incomingCount} aktif öğr.)</div>`;
+      el.innerHTML = `<strong>✓ ${wasAuto ? "Otomatik Çekildi — Değişiklik Yok" : "Sınıf Listesi Güncel — Değişiklik Yok"}</strong>${lastDate ? ` <span class="chip">📅 ${escapeHtml(lastDate)}</span>` : ""}<div style="font-size:11px;margin-top:2px">${escapeHtml(cmp.extracted.className)} (${d.incomingCount} aktif öğr.)${mergedCnt > 0 ? ` · ✓ ${mergedCnt} onaylı birleştirme (Hızlı Oku'ya aktarmanız önerilir)` : ""}</div>`;
     } else if (wasAuto && savedRec) {
       el.className = "box ok";
       el.innerHTML = `<strong>🤖 İlk Liste Otomatik Çekildi</strong> <span class="chip">📅 ${escapeHtml(lastDate)}</span><div style="font-size:11px;margin-top:2px">${escapeHtml(savedRec.className)} (${savedRec.studentCount} aktif öğr.) tarih damgasıyla kaydedildi.</div>`;

@@ -699,6 +699,9 @@
     const classKey = comparison.classKey;
 
     const prevSaved = pulledMap[classKey] || null;
+    const prevApprovedMerges = Array.isArray(prevSaved && prevSaved.approvedMerges)
+      ? prevSaved.approvedMerges
+      : [];
     const prevHistory = Array.isArray(prevSaved && prevSaved.pullHistory)
       ? prevSaved.pullHistory
       : [];
@@ -736,11 +739,15 @@
         reactivatedCount: diff.reactivatedCount,
         nameUpdatedCount: diff.nameUpdatedCount,
         missingPreservedCount: diff.missingPreservedCount,
+        mergedCount: prevApprovedMerges.length,
+        potentialMergeCount: diff.potentialMergeCount || 0,
       },
       missingPreserved: diff.missingPreserved,
       newlyAdded: diff.newlyAdded,
       reactivated: diff.reactivated,
       nameUpdated: diff.nameUpdated,
+      potentialMergeCandidates: diff.potentialMergeCandidates || [],
+      approvedMerges: prevApprovedMerges,
       mergedNonDestructiveList: diff.mergedNonDestructiveList,
       pullHistory: nextHistory,
     });
@@ -830,9 +837,140 @@
     lastRosterResult: null,
     confirmClearCache: false,
     confirmClearScores: false,
+    dismissedMergeIdsByClass: {},
+    pendingSiteSyncReminder: "",
     notice: "",
     noticeTone: "info",
   };
+
+  async function approveRosterMergeInExtension(classKey, candidate) {
+    if (!classKey || !candidate) {
+      return { ok: false, error: "Geçersiz birleştirme adayı." };
+    }
+    const stored = await storageGet([
+      "hoPulledRostersByClass",
+      "hoSiteRostersByClass",
+      "hoScorePacketsBySlot",
+      "hoScorePacket",
+    ]);
+    let pulledMap = Object.assign({}, stored.hoPulledRostersByClass || {});
+    let siteMap = Object.assign({}, stored.hoSiteRostersByClass || {});
+    let slotMap = Object.assign({}, stored.hoScorePacketsBySlot || uiState.scorePacketsBySlot || {});
+
+    // Sınıf henüz çekilmemişse (canlı karşılaştırma uyarısından onaylandıysa) önce mevcut sınıfı kaydet
+    if (!pulledMap[classKey]) {
+      const pulledRes = await pullAndStoreCurrentClassRoster({ autoTriggered: true });
+      if (pulledRes && pulledRes.ok && pulledRes.record) {
+        pulledMap[pulledRes.record.classKey] = pulledRes.record;
+      }
+    }
+
+    const res = Core.applyApprovedStudentMergeToData({
+      classKey,
+      className:
+        (pulledMap[classKey] && pulledMap[classKey].className) ||
+        (uiState.liveRosterComparison &&
+          uiState.liveRosterComparison.extracted &&
+          uiState.liveRosterComparison.extracted.className) ||
+        "",
+      pulledRecord: pulledMap[classKey] || null,
+      siteRosterRecord: siteMap[classKey] || null,
+      scorePacketsBySlot: slotMap,
+      candidate,
+    });
+    if (!res || !res.ok) {
+      return res || { ok: false, error: "Birleştirme uygulanamadı." };
+    }
+
+    if (res.pulledRecord) {
+      pulledMap[classKey] = res.pulledRecord;
+    }
+    if (res.siteRosterRecord) {
+      siteMap[classKey] = res.siteRosterRecord;
+    }
+    slotMap = res.scorePacketsBySlot || slotMap;
+
+    const activeSlotPkt =
+      slotMap[uiState.slotKey] ||
+      (stored.hoScorePacket &&
+        stored.hoScorePacket.targetSlot &&
+        slotMap[stored.hoScorePacket.targetSlot]) ||
+      stored.hoScorePacket ||
+      null;
+
+    selfRosterWriteInFlight = true;
+    try {
+      const patch = {
+        hoPulledRostersByClass: pulledMap,
+        hoSiteRostersByClass: siteMap,
+        hoScorePacketsBySlot: slotMap,
+      };
+      if (res.pulledRecord) patch.hoLastPulledRoster = res.pulledRecord;
+      if (activeSlotPkt) patch.hoScorePacket = activeSlotPkt;
+      await storageSet(patch);
+    } finally {
+      setTimeout(() => {
+        selfRosterWriteInFlight = false;
+      }, 250);
+    }
+
+    uiState.pulledMap = pulledMap;
+    uiState.siteMap = siteMap;
+    uiState.scorePacketsBySlot = slotMap;
+    if (activeSlotPkt) uiState.scorePacket = activeSlotPkt;
+    if (uiState.lastRosterResult && uiState.lastRosterResult.ok && res.pulledRecord) {
+      uiState.lastRosterResult = Object.assign({}, uiState.lastRosterResult, {
+        record: res.pulledRecord,
+        diff: Object.assign({}, uiState.lastRosterResult.diff || {}, {
+          hasChanges: res.pulledRecord.hasChanges,
+          newCount: (res.pulledRecord.newlyAdded || []).length,
+          missingPreservedCount: (res.pulledRecord.missingPreserved || []).length,
+          newlyAdded: res.pulledRecord.newlyAdded || [],
+          missingPreserved: res.pulledRecord.missingPreserved || [],
+          potentialMergeCandidates: res.pulledRecord.potentialMergeCandidates || [],
+          potentialMergeCount: (res.pulledRecord.potentialMergeCandidates || []).length,
+        }),
+      });
+    }
+
+    refreshLiveRosterComparison(false);
+    if (
+      uiState.liveRosterComparison &&
+      uiState.liveRosterComparison.diff &&
+      uiState.liveRosterComparison.diff.hasChanges
+    ) {
+      Core.renderRosterDiffHighlightsOnPage(document, uiState.liveRosterComparison);
+    } else {
+      Core.clearRosterDiffHighlights(document);
+    }
+
+    // Yüklü not paketi güncellendiyse satır altı not önizlemesini anında tazele!
+    if (
+      res.updatedScoreRowCount > 0 &&
+      (uiState.settings.autoPreviewScores || uiState.lastPreviewResult)
+    ) {
+      runAutoInlineScorePreview();
+    }
+
+    const scoreNote =
+      res.updatedScoreRowCount > 0
+        ? ` Yüklü ${res.updatedScoreRowCount} not kaydı da güncel numarayla anında güncellendi.`
+        : "";
+    uiState.pendingSiteSyncReminder =
+      "Öğrenci birleştirmesi eklenti içinde uygulandı. Hızlı Oku sınıf listenizin de güncel kalması için 'Hızlı Oku'ya Direkt Aktar' veya 'Sınıf Listesini İndir' ile listeyi aktarın.";
+    uiState.notice = `✓ Birleştirildi (${candidate.oldStudentNumber} → ${candidate.incomingStudentNumber} ${candidate.incomingFullName}).${scoreNote}`;
+    uiState.noticeTone = "ok";
+    renderDock();
+
+    return {
+      ok: true,
+      updatedScoreRowCount: res.updatedScoreRowCount,
+      updatedScoreSlots: res.updatedScoreSlots,
+      comparison: uiState.liveRosterComparison,
+      record: pulledMap[classKey] || null,
+      notice: uiState.notice,
+    };
+  }
 
   function getEffectiveSelectedSlots() {
     const loadedKeys = Object.keys(uiState.scorePacketsBySlot || {});
@@ -1101,6 +1239,27 @@
             sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
           );
         return true;
+      }
+      if (msg.type === "EOKUL_APPROVE_ROSTER_MERGE") {
+        approveRosterMergeInExtension(msg.classKey, msg.candidate)
+          .then((res) => sendResponse(res))
+          .catch((err) =>
+            sendResponse({ ok: false, error: String(err && err.message ? err.message : err) })
+          );
+        return true;
+      }
+      if (msg.type === "EOKUL_DISMISS_ROSTER_MERGE") {
+        const ck = String(msg.classKey || "");
+        const cid = String(msg.candidateId || "");
+        if (ck && cid) {
+          const prevList = uiState.dismissedMergeIdsByClass[ck] || [];
+          if (!prevList.includes(cid)) {
+            uiState.dismissedMergeIdsByClass[ck] = [...prevList, cid];
+          }
+          renderDock();
+        }
+        sendResponse({ ok: true });
+        return false;
       }
       if (msg.type === "EOKUL_APPLY_SETTINGS") {
         saveSettingsPatch(msg.settings || {})
@@ -1662,6 +1821,52 @@
     const currentClassKey = liveCmp ? liveCmp.classKey : "";
     const savedClassRec = currentClassKey ? uiState.pulledMap[currentClassKey] || null : null;
 
+    const buildMergeApprovalHtml = (classKey, rawCandidates) => {
+      const dismissed = (uiState.dismissedMergeIdsByClass && uiState.dismissedMergeIdsByClass[classKey]) || [];
+      const visible = (Array.isArray(rawCandidates) ? rawCandidates : []).filter(
+        (c) => c && c.candidateId && !dismissed.includes(c.candidateId)
+      );
+      if (visible.length === 0) return "";
+      const rowsHtml = visible
+        .map(
+          (c) => `
+          <div style="background:#ffffff;border:1px solid #38bdf8;border-radius:6px;padding:6px 7px;margin-top:5px">
+            <div style="font-size:11px;font-weight:700;color:#0f172a;line-height:1.35">
+              <span style="color:#9f1239">Eski: ${escapeHtml(c.oldStudentNumber)} · ${escapeHtml(c.oldFullName)}</span>
+              <span> → </span>
+              <span style="color:#065f46">Güncel: ${escapeHtml(c.incomingStudentNumber)} · ${escapeHtml(c.incomingFullName)}</span>
+            </div>
+            <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:5px;margin-top:4px">
+              <span class="badge b-sky">${escapeHtml(c.reasonLabel)} (%${c.similarityPercent})</span>
+              <div style="display:flex;gap:4px">
+                <button type="button" class="btn btn-primary" data-ho-merge-approve="${escapeHtml(c.candidateId)}" data-ho-merge-cls="${escapeHtml(classKey)}" style="flex:0 0 auto;padding:3px 8px;font-size:10.5px">✓ Birleştir</button>
+                <button type="button" class="btn" data-ho-merge-dismiss="${escapeHtml(c.candidateId)}" data-ho-merge-cls="${escapeHtml(classKey)}" style="flex:0 0 auto;padding:3px 7px;font-size:10.5px">✕ Farklı</button>
+              </div>
+            </div>
+          </div>`
+        )
+        .join("");
+      return `
+        <div style="margin-top:6px;padding:7px 8px;border-radius:7px;background:#f0f9ff;border:2px solid #0284c7;color:#0f172a">
+          <div style="font-size:11.5px;font-weight:800;color:#0c4a6e">🔎 Olası Aynı Öğrenci Tespit Edildi — Birleştirme Onayı (${visible.length})</div>
+          <div style="font-size:10.5px;color:#334155;margin-top:2px">İsim/soyad/numara benzerliği nedeniyle aynı öğrenci olabilir. Onaylarsanız eklenti listesi ve yüklü notlar anında güncel e-Okul verisiyle birleştirilir.</div>
+          ${rowsHtml}
+        </div>
+      `;
+    };
+
+    const topMergeHtml =
+      !uiState.helpOpen && liveCmp && liveCmp.ok && liveCmp.diff
+        ? buildMergeApprovalHtml(liveCmp.classKey, liveCmp.diff.potentialMergeCandidates)
+        : "";
+    const siteSyncReminderHtml =
+      !uiState.helpOpen && uiState.pendingSiteSyncReminder
+        ? `<div class="box" style="margin-top:6px;border-color:#0284c7;background:#f0f9ff;color:#0f172a">
+             <div style="font-size:11px;font-weight:700;color:#0c4a6e">ℹ Hızlı Oku Listesi Güncelleme Hatırlatması</div>
+             <div style="font-size:10.5px;margin-top:2px">${escapeHtml(uiState.pendingSiteSyncReminder)}</div>
+           </div>`
+        : "";
+
     // Eklentinin EN ÜSTÜNDE her sekmeden görünen Liste Değişiklik & Çekim Tarihi Bilgilendirme Alanı
     let topRosterAlertHtml = "";
     if (!uiState.helpOpen && liveCmp && liveCmp.ok) {
@@ -1696,11 +1901,13 @@
             </div>
             ${newNamesPreview ? `<div style="margin-top:4px;font-size:11px"><strong>Yeni:</strong> ${escapeHtml(newNamesPreview)}${d.newCount > 3 ? ` (+${d.newCount - 3})` : ""}</div>` : ""}
             ${missNamesPreview ? `<div style="margin-top:2px;font-size:11px"><strong>Çıkan:</strong> ${escapeHtml(missNamesPreview)}${d.missingPreservedCount > 3 ? ` (+${d.missingPreservedCount - 3})` : ""}</div>` : ""}
+            ${topMergeHtml}
             <div class="row-btns" style="margin-top:6px">
               <button type="button" class="btn btn-sky" id="ho-top-mark-diff-btn" style="padding:4px 8px;font-size:11px">👁 Sayfada İşaretle</button>
               <button type="button" class="btn btn-primary" id="ho-top-sync-pull-btn" style="padding:4px 8px;font-size:11px">⬇ Yeniden Çek</button>
             </div>
           </div>
+          ${siteSyncReminderHtml}
         `;
       } else if (d.hadPrevious && !d.hasChanges) {
         topRosterAlertHtml = `
@@ -1711,6 +1918,7 @@
             </div>
             <div style="font-size:11px;margin-top:2px">${escapeHtml(liveCmp.extracted.className)} (${d.incomingCount} aktif öğr.) · Kıyaslanan: ${escapeHtml(b.sourceLabel || "Kayıtlı Liste")}</div>
           </div>
+          ${siteSyncReminderHtml}
         `;
       } else if (wasAutoPulled && savedClassRec) {
         topRosterAlertHtml = `
@@ -1721,12 +1929,14 @@
             </div>
             <div style="font-size:11px;margin-top:2px">${escapeHtml(savedClassRec.className)} (${savedClassRec.studentCount} aktif öğr.) tarih damgasıyla hafızaya alındı.</div>
           </div>
+          ${siteSyncReminderHtml}
         `;
       } else {
         topRosterAlertHtml = `
           <div class="box" id="ho-top-roster-alert">
             <strong>📅 Bu sınıf henüz tarihli çekilmedi:</strong> ${escapeHtml(liveCmp.extracted.className)} (${info.studentRowCount} öğr.). <em>👥 Liste Çek</em> sekmesinden çekim alabilir veya <em>⚙️ Ayarlar</em>'dan otomatik çekimi açabilirsiniz.
           </div>
+          ${siteSyncReminderHtml}
         `;
       }
     }
@@ -1935,6 +2145,16 @@
           : activeDateForRosterTab
             ? `<div class="box"><strong>Son Kayıtlı Çekim Tarihi:</strong> <span class="badge b-soft">📅 ${escapeHtml(activeDateForRosterTab)}</span></div>`
             : ""
+      }
+      ${
+        activeDiffForRosterTab && activeDiffForRosterTab.potentialMergeCandidates && activeDiffForRosterTab.potentialMergeCandidates.length > 0
+          ? buildMergeApprovalHtml(
+              (liveCmp && liveCmp.classKey) ||
+                (lastR && lastR.record && lastR.record.classKey) ||
+                currentClassKey,
+              activeDiffForRosterTab.potentialMergeCandidates
+            )
+          : ""
       }
       ${
         activeDiffForRosterTab &&
@@ -2447,12 +2667,44 @@
       }
       renderDock();
     });
+    shadow.querySelectorAll("[data-ho-merge-approve]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const cid = btn.getAttribute("data-ho-merge-approve") || "";
+        const ck = btn.getAttribute("data-ho-merge-cls") || "";
+        const pool = [
+          ...((uiState.liveRosterComparison &&
+            uiState.liveRosterComparison.diff &&
+            uiState.liveRosterComparison.diff.potentialMergeCandidates) ||
+            []),
+          ...((uiState.lastRosterResult &&
+            uiState.lastRosterResult.diff &&
+            uiState.lastRosterResult.diff.potentialMergeCandidates) ||
+            []),
+        ];
+        const cand = pool.find((c) => c && c.candidateId === cid);
+        if (!cand) return;
+        await approveRosterMergeInExtension(ck, cand);
+      });
+    });
+    shadow.querySelectorAll("[data-ho-merge-dismiss]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const cid = btn.getAttribute("data-ho-merge-dismiss") || "";
+        const ck = btn.getAttribute("data-ho-merge-cls") || "";
+        if (!ck || !cid) return;
+        const prev = uiState.dismissedMergeIdsByClass[ck] || [];
+        if (!prev.includes(cid)) {
+          uiState.dismissedMergeIdsByClass[ck] = [...prev, cid];
+        }
+        renderDock();
+      });
+    });
     bind("ho-push-roster-btn", "click", async () => {
       const payload = Core.createRosterBundlePayload(
         Object.values(uiState.pulledMap || {}),
         "push"
       );
       await storageSet({ hoPendingRosterPush: payload });
+      uiState.pendingSiteSyncReminder = "";
       uiState.notice = `${payload.classes.length} sınıfın öğrenci listesi açık Hızlı Oku sekmesine iletildi! Hızlı Oku → 4. e-Okul Aktarım sekmesinden onaylayabilirsiniz.`;
       uiState.noticeTone = "ok";
       renderDock();
@@ -2468,6 +2720,7 @@
         `eokul_ogrenci_listesi_${slug}_v${payload.schemaVersion}.json`,
         payload
       );
+      uiState.pendingSiteSyncReminder = "";
       uiState.notice = `${classes.length} sınıfın öğrenci listesi bilgisayarınıza indirildi.`;
       uiState.noticeTone = "ok";
       renderDock();

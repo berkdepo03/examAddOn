@@ -1668,4 +1668,114 @@ test("27. Yeni OYSS Not Aktar sekmesi ve soru bazlı (S1..Sn) sayfa algılayıc�
   assert.match(htmlSrc, /OYSS Not Aktar/);
 });
 
+test("28. Seçici olası aynı öğrenci birleştirme tespiti, yanlış pozitif koruması ve eklenti içi canlı liste/not güncelleme (v1.7.1)", () => {
+  // Tamamen kurgusal öğrenci verileri:
+  // - 4042 DENİZ YILDIZ -> 3332 DENİZ YILDIZ (aynı ad soyad, numara değişmiş -> yakalanmalı!)
+  // - 1150 KEREM AYDIN -> 1151 KEREM AYDİN (yakın no + benzer ad -> yakalanmalı!)
+  // - 2092 SELİN DEMİR (yeni gelen) ve 3189 MERT ÇELİK (ayrılan) -> tamamen ilgisiz -> ASLA önerilmemeli!
+  const prevStudents = [
+    { schoolNumber: "100", fullName: "ECE ŞAHİN" },
+    { schoolNumber: "4042", fullName: "DENİZ YILDIZ" },
+    { schoolNumber: "1150", fullName: "KEREM AYDIN" },
+    { schoolNumber: "3189", fullName: "MERT ÇELİK" },
+  ];
+  const incomingStudents = [
+    { schoolNumber: "100", fullName: "ECE ŞAHİN" },
+    { schoolNumber: "3332", fullName: "DENİZ YILDIZ" },
+    { schoolNumber: "1151", fullName: "KEREM AYDİN" },
+    { schoolNumber: "2092", fullName: "SELİN DEMİR" },
+  ];
+
+  const diff = Core.computeZeroLossRosterDiff(prevStudents, incomingStudents, "6-T", "29.12.2026 00:40");
+  assert.equal(diff.newCount, 3);
+  assert.equal(diff.missingPreservedCount, 3);
+  assert.equal(diff.potentialMergeCount, 2, "Yalnızca benzer 2 çift önerilmeli; ilgisiz çift asla önerilmemeli");
+
+  const exactCand = diff.potentialMergeCandidates.find((c) => c.oldStudentNumber === "4042");
+  assert.ok(exactCand, "Aynı ad-soyad numara değişimi yakalanmalı");
+  assert.equal(exactCand.incomingStudentNumber, "3332");
+  assert.equal(exactCand.reasonCode, "EXACT_NAME_NUM_CHANGED");
+
+  const nearCand = diff.potentialMergeCandidates.find((c) => c.oldStudentNumber === "1150");
+  assert.ok(nearCand, "Benzer isim/numara çifti yakalanmalı");
+  assert.equal(nearCand.incomingStudentNumber, "1151");
+
+  const falsePos = diff.potentialMergeCandidates.find(
+    (c) => c.oldStudentNumber === "3189" || c.incomingStudentNumber === "2092"
+  );
+  assert.equal(falsePos, undefined, "İlgisiz öğrenciler için birleştirme önerisi oluşmamalı");
+
+  // Öğretmen 4042 -> 3332 birleştirmesini onayladığında pulledRecord, siteRosterRecord VE yüklü not paketi anında güncellenmeli!
+  const pulledRecord = {
+    classKey: "6-T",
+    className: "6-T",
+    studentCount: 4,
+    students: incomingStudents,
+    newlyAdded: diff.newlyAdded,
+    missingPreserved: diff.missingPreserved,
+    mergedNonDestructiveList: diff.mergedNonDestructiveList,
+    diffSummary: {
+      hadPrevious: true,
+      hasChanges: true,
+      keptCount: diff.keptCount,
+      newCount: diff.newCount,
+      missingPreservedCount: diff.missingPreservedCount,
+    },
+  };
+  const siteRosterRecord = {
+    classKey: "6-T",
+    className: "6-T",
+    students: prevStudents.slice(),
+  };
+  const scorePacketsBySlot = {
+    yazili_1: {
+      format: "hizli-oku.eokul.score-packet",
+      schemaVersion: "1.1.0",
+      targetSlot: "yazili_1",
+      rows: [
+        { schoolNumber: "4042", fullName: "DENİZ YILDIZ", className: "6-T", score: 88, status: "SCORED" },
+        { schoolNumber: "4042", fullName: "BAŞKA SINIF ÖĞRENCİ", className: "6-E", score: 70, status: "SCORED" },
+      ],
+    },
+  };
+
+  const mergedRes = Core.applyApprovedStudentMergeToData({
+    classKey: "6-T",
+    className: "6-T",
+    pulledRecord,
+    siteRosterRecord,
+    scorePacketsBySlot,
+    candidate: exactCand,
+  });
+  assert.equal(mergedRes.ok, true);
+  assert.equal(mergedRes.updatedScoreRowCount, 1, "Yalnızca 6-T sınıfındaki 4042 satırı güncellenmeli, 6-E etkilenmemeli");
+  assert.equal(mergedRes.scorePacketsBySlot.yazili_1.rows[0].schoolNumber, "3332");
+  assert.equal(mergedRes.scorePacketsBySlot.yazili_1.rows[0].score, 88);
+  assert.equal(mergedRes.scorePacketsBySlot.yazili_1.rows[1].schoolNumber, "4042", "Başka sınıf satırı dokunulmadan kalmalı");
+
+  assert.equal(mergedRes.pulledRecord.approvedMerges.length, 1);
+  assert.equal(mergedRes.pulledRecord.approvedMerges[0].oldStudentNumber, "4042");
+  assert.equal(mergedRes.pulledRecord.approvedMerges[0].newStudentNumber, "3332");
+  assert.equal(
+    mergedRes.pulledRecord.missingPreserved.some((m) => m.schoolNumber === "4042"),
+    false,
+    "Birleştirilen eski kayıt ayrılanlar listesinden kaldırılmalı"
+  );
+  assert.equal(
+    mergedRes.pulledRecord.newlyAdded.some((n) => n.schoolNumber === "3332"),
+    false,
+    "Birleştirilen yeni kayıt yeni gelenler listesinden kaldırılmalı"
+  );
+  assert.equal(
+    mergedRes.siteRosterRecord.students.some((s) => s.schoolNumber === "3332"),
+    true,
+    "Referans site listesi de güncel numarayla güncellenmeli"
+  );
+
+  // Dışa aktarılan JSON zarfı approvedMerges bilgisini Hızlı Oku'ya kayıpsız taşımalı!
+  const bundle = Core.createRosterBundlePayload([mergedRes.pulledRecord], "export");
+  assert.equal(bundle.classes[0].approvedMerges.length, 1);
+  assert.equal(bundle.classes[0].approvedMerges[0].newStudentNumber, "3332");
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);
