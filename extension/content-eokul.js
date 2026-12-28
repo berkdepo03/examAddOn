@@ -564,19 +564,51 @@
            </div>`
         : "";
 
+    const activeClassSummary =
+      activePkt && Core.summarizePacketClasses
+        ? Core.summarizePacketClasses(activePkt, info.classMeta.canonicalKey)
+        : null;
+    const packetClassesShortText =
+      activeClassSummary && activeClassSummary.classes.length > 0
+        ? activeClassSummary.classes.slice(0, 6).join(", ") +
+          (activeClassSummary.classes.length > 6
+            ? ` (+${activeClassSummary.classes.length - 6})`
+            : "")
+        : "";
+    const isClassMismatchedNow = Boolean(
+      activeClassSummary && activeClassSummary.classMismatch
+    );
+
     const scoresTabHtml = `
       ${
         loadedSlotKeys.length > 0
-          ? `<div class="box ${activeCompat && activeCompat.hasWarning ? "warn" : "ok"}">
+          ? `<div class="box ${isClassMismatchedNow ? "err" : activeCompat && activeCompat.hasWarning ? "warn" : "ok"}">
                <strong>Yüklü Puan Paketi (${loadedSlotKeys.length} sütun):</strong> ${escapeHtml(
                  activePkt && activePkt.examTitle ? activePkt.examTitle : "Sınav"
                )} · ${escapeHtml(
                  activePkt && activePkt.scopeLabel ? activePkt.scopeLabel : ""
                )}
-               <div style="margin-top:3px">
+               <div style="margin-top:3px;display:flex;flex-wrap:wrap;gap:4px">
                  <span class="badge ${activeCompat && activeCompat.hasWarning ? "b-warn" : "b-ok"}">JSON v${escapeHtml(activePkt && activePkt.schemaVersion ? activePkt.schemaVersion : "?")}</span>
                  ${activePkt && activePkt.producer && activePkt.producer.appVersion ? `<span class="badge b-soft">Hızlı Oku v${escapeHtml(activePkt.producer.appVersion)}</span>` : ""}
+                 ${
+                   activeClassSummary && activeClassSummary.hasClassLabels
+                     ? isClassMismatchedNow
+                       ? `<span class="badge b-err">⚠ Açık Sınıf (${escapeHtml(info.classMeta.shortClassName)}) Pakette Yok!</span>`
+                       : `<span class="badge b-ok">✓ ${escapeHtml(info.classMeta.shortClassName)}: ${activeClassSummary.activeClassRowCount} öğr. hazır</span>`
+                     : ""
+                 }
                </div>
+               ${
+                 packetClassesShortText
+                   ? `<div style="margin-top:4px;font-size:11px"><strong>Paketteki Sınıflar:</strong> ${escapeHtml(packetClassesShortText)}</div>`
+                   : ""
+               }
+               ${
+                 isClassMismatchedNow
+                   ? `<div style="margin-top:4px;font-size:11px;font-weight:700">Açık e-Okul sayfası <strong>${escapeHtml(info.classMeta.shortClassName)}</strong>, ancak bu JSON yalnızca <strong>${escapeHtml(packetClassesShortText)}</strong> içeriyor. e-Okul'da uyumlu sınıfı seçin veya Hızlı Oku'dan <strong>${escapeHtml(info.classMeta.shortClassName)}</strong> / <strong>Tüm Sınavlar Birleşik JSON</strong> indirin.</div>`
+                   : ""
+               }
                ${activeCompat && activeCompat.warning ? `<div style="margin-top:4px;font-size:11px">${escapeHtml(activeCompat.warning)}</div>` : ""}
              </div>`
           : `<div class="box warn">

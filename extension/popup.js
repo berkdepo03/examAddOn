@@ -259,12 +259,32 @@
     if (loadedKeys.length > 0) {
       const activePkt = state.scorePacketsBySlot[$("sel-slot").value] || state.scorePacket;
       const compat = activePkt && activePkt._contractCheck ? activePkt._contractCheck : null;
-      pktBox.className = compat && compat.hasWarning ? "box warn" : "box ok";
+      const clsSummary =
+        activePkt && Core && Core.summarizePacketClasses && info && info.classMeta
+          ? Core.summarizePacketClasses(activePkt, info.classMeta.canonicalKey)
+          : null;
+      const clsMismatch = Boolean(clsSummary && clsSummary.classMismatch);
+      const clsListShort =
+        clsSummary && clsSummary.classes.length > 0
+          ? clsSummary.classes.slice(0, 6).join(", ") +
+            (clsSummary.classes.length > 6 ? ` (+${clsSummary.classes.length - 6})` : "")
+          : "";
+      pktBox.className = clsMismatch
+        ? "box err"
+        : compat && compat.hasWarning
+          ? "box warn"
+          : "box ok";
       pktBox.innerHTML = `<strong>Paket Hazır ✓ (${loadedKeys.length} sütun)</strong> · ${escapeHtml(
         activePkt && activePkt.examTitle ? activePkt.examTitle : "Sınav"
       )} · ${escapeHtml(activePkt && activePkt.scopeLabel ? activePkt.scopeLabel : "")} (${
         (activePkt && activePkt.studentCount) || (activePkt && activePkt.rows ? activePkt.rows.length : 0)
       } öğr.) <span class="chip">JSON v${escapeHtml(activePkt && activePkt.schemaVersion ? activePkt.schemaVersion : "?")}</span>${
+        clsSummary && clsSummary.hasClassLabels
+          ? clsMismatch
+            ? `<div style="margin-top:4px;font-size:11px;font-weight:800">⚠ Açık e-Okul sınıfı (${escapeHtml(info.classMeta.shortClassName)}) bu JSON'da YOK! Paketteki sınıflar: ${escapeHtml(clsListShort)}</div>`
+            : `<div style="margin-top:4px;font-size:11px;font-weight:800">✓ Açık sınıf (${escapeHtml(info.classMeta.shortClassName)}): ${clsSummary.activeClassRowCount} öğr. eşleşmeye hazır · Sınıflar: ${escapeHtml(clsListShort)}</div>`
+          : ""
+      }${
         compat && compat.warning
           ? `<div style="margin-top:4px;font-size:11px">${escapeHtml(compat.warning)}</div>`
           : ""

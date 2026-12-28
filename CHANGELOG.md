@@ -2,6 +2,15 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.4.1] - 2026-12-28
+### Sınıf Uyuşmazlığı Koruması, Paketteki Sınıf Özeti ve e-Okul Kilit Bildirimi Algılama
+- **Sınıf Uyuşmazlığı Koruması (`summarizePacketClasses` & `buildPacketIndexForActiveClass`):**
+  - Açık e-Okul sınıfı (ör. `5-O`) ile yüklü Hızlı Oku JSON paketindeki sınıflar (ör. yalnızca `6-E`) uyuşmadığında artık sessizce `Eşleşen: 0 · Pakette Yok: 38` göstermek yerine net bir **`⚠ Sınıf Uyuşmazlığı`** uyarısı, paketteki sınıfların listesi ve e-Okul `#ddlSinifiSubesi` menüsündeki uyumlu sınıflara tek tıkla geçiş düğmeleri (`↪ 6-E'ye Geç`) gösterilir; farklı sınıflar arasında yanlış numara çakışması engellenir.
+- **Paket Kartında Anlık Sınıf Eşleşme Durumu (`content-eokul.js` & `popup.js`):**
+  - JSON yüklendiği anda açık e-Okul sınıfının pakette olup olmadığı (`✓ 5-O: 36 öğr. hazır` veya `⚠ Açık sınıf pakette yok`) ve paketteki sınıfların özeti anında gösterilir.
+- **e-Okul `#lblAciklama` Kilit Bildirimi Algılama (`detectEokulPage`):**
+  - e-Okul'da 15 günlük okunma süresi dolduğu için kapatılan sütunlar (`#lblAciklama` içinde *"kapatılmıştır"*) tespit edilip önizleme şeridinde uyarı rozetiyle belirtilir.
+
 ## [1.4.0] - 2026-12-28
 ### Tarihli Liste Çekimi, Kayıtlı Liste Karşılaştırma, Üst Değişiklik Uyarı Şeridi & e-Okul Sayfa İçi İşaretleme
 - **Zorunlu Çekim Tarihi ve Saati (`roster-bundle v1.1.0`):**

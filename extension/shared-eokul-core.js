@@ -1,5 +1,5 @@
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.4.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.4.1
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0) ile
@@ -13,7 +13,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.4.0";
+  const EXTENSION_VERSION = "1.4.1";
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
   const BRIDGE_PROTOCOL_VERSION = "1.1.0";
@@ -763,6 +763,16 @@
       return Boolean(noTxt && nameTxt);
     });
 
+    const lblAciklamaEl = doc && doc.getElementById("lblAciklama");
+    const pageLockNoticeText = lblAciklamaEl
+      ? String(lblAciklamaEl.textContent || "").replace(/\s+/g, " ").trim()
+      : "";
+    const pageLockNoticeFolded = asciiFoldTr(pageLockNoticeText);
+    const hasGlobalCloseWord =
+      pageLockNoticeFolded.includes("kapatilmistir") ||
+      pageLockNoticeFolded.includes("kapatildi") ||
+      pageLockNoticeFolded.includes("suresini");
+
     const slotStates = {};
     for (const def of SLOT_DEFINITIONS) {
       const colIdx = headerInfo.colIndexBySlot[def.key];
@@ -774,11 +784,17 @@
         }
       }
       const chk = doc && doc.getElementById(def.checkboxId);
+      const lockedByNotice = Boolean(
+        hasGlobalCloseWord &&
+          def.headerHints.some((h) => pageLockNoticeFolded.includes(asciiFoldTr(h)))
+      );
       slotStates[def.key] = {
         key: def.key,
         label: def.label,
         colIdx: typeof colIdx === "number" ? colIdx : null,
         editableCount,
+        lockedByNotice,
+        lockNoticeText: lockedByNotice ? pageLockNoticeText : "",
         checkboxId: def.checkboxId,
         checkboxExists: Boolean(chk),
         checkboxChecked: Boolean(chk && chk.checked),
@@ -803,6 +819,7 @@
       classMeta,
       lessonName,
       academicYear,
+      pageLockNoticeText,
       availableClasses,
       headerInfo,
       slotStates,
@@ -1540,25 +1557,25 @@
     }
 
     const activeCanon = info.classMeta.canonicalKey;
-    const packetHasClasses = rawRows.some((r) => Boolean(r.className));
-    let candidateRows = rawRows;
-    let matchedClassSubset = false;
-    if (opts.filterByActiveClass && activeCanon && packetHasClasses) {
-      const sameClassRows = rawRows.filter((r) => {
-        const cm = parseEokulClassLabel(r.className || "");
-        return cm.canonicalKey && cm.canonicalKey === activeCanon;
-      });
-      if (sameClassRows.length > 0) {
-        candidateRows = sameClassRows;
-        matchedClassSubset = true;
-      }
+    const activeLabel = info.classMeta.shortClassName || info.classMeta.rawLabel || "";
+    const idxInfo = buildPacketIndexForActiveClass(
+      normalizedPacket,
+      activeCanon,
+      opts.filterByActiveClass
+    );
+    if (idxInfo.classMismatch) {
+      const clsListText = idxInfo.packetClasses.slice(0, 8).join(", ") +
+        (idxInfo.packetClasses.length > 8 ? ` (+${idxInfo.packetClasses.length - 8})` : "");
+      return {
+        ok: false,
+        classMismatch: true,
+        activeClassLabel: activeLabel,
+        packetClasses: idxInfo.packetClasses,
+        error: `Sınıf Uyuşmazlığı: Açık e-Okul sayfası "${activeLabel}", ancak yüklü Hızlı Oku JSON paketi yalnızca şu sınıf(lar)ı içeriyor: [${clsListText}]. e-Okul'da uyumlu sınıfa geçin veya Hızlı Oku'dan "${activeLabel}" / "Tüm Sınavlar Birleşik JSON" dosyasını indirin.`,
+      };
     }
-
-    const packetByNo = new Map();
-    for (const r of candidateRows) {
-      const k = normalizeNo(r.schoolNumber || r.studentNumber || r.no);
-      if (k) packetByNo.set(k, r);
-    }
+    const packetByNo = idxInfo.byNo;
+    const matchedClassSubset = idxInfo.matchedClassSubset;
 
     if (!opts.preserveExistingHighlights) {
       clearPageHighlights(doc);
@@ -1771,12 +1788,58 @@
     return out;
   }
 
+  function summarizePacketClasses(pkt, activeCanon) {
+    const rawRows = Array.isArray(pkt && pkt.rows) ? pkt.rows : [];
+    const countsByCanon = new Map();
+    const labelByCanon = new Map();
+    let labeledRows = 0;
+
+    for (const r of rawRows) {
+      const rawCls = String((r && r.className) || "").trim();
+      if (!rawCls) continue;
+      labeledRows++;
+      const cm = parseEokulClassLabel(rawCls);
+      const key = cm.canonicalKey || asciiFoldTr(rawCls);
+      if (!key) continue;
+      if (!labelByCanon.has(key)) {
+        labelByCanon.set(key, cm.shortClassName || rawCls);
+      }
+      countsByCanon.set(key, (countsByCanon.get(key) || 0) + 1);
+    }
+
+    const entries = Array.from(labelByCanon.entries())
+      .map(([canonKey, label]) => ({
+        canonicalKey: canonKey,
+        label,
+        count: countsByCanon.get(canonKey) || 0,
+      }))
+      .sort((a, b) => a.label.localeCompare(b.label, "tr", { numeric: true }));
+
+    const cleanActive = String(activeCanon || "").trim();
+    const activeEntry = cleanActive
+      ? entries.find((e) => e.canonicalKey === cleanActive) || null
+      : null;
+
+    return {
+      hasClassLabels: labeledRows > 0 && entries.length > 0,
+      totalRows: rawRows.length,
+      classCount: entries.length,
+      classes: entries.map((e) => e.label),
+      entries,
+      hasActiveClass: !cleanActive || !entries.length || Boolean(activeEntry),
+      activeClassRowCount: activeEntry ? activeEntry.count : 0,
+      classMismatch: Boolean(cleanActive && entries.length > 0 && !activeEntry),
+    };
+  }
+
   function buildPacketIndexForActiveClass(pkt, activeCanon, filterByActiveClass) {
     const rawRows = Array.isArray(pkt && pkt.rows) ? pkt.rows : [];
-    const packetHasClasses = rawRows.some((r) => Boolean(r.className));
+    const summary = summarizePacketClasses(pkt, activeCanon);
     let candidateRows = rawRows;
     let matchedClassSubset = false;
-    if (filterByActiveClass && activeCanon && packetHasClasses) {
+    let classMismatch = false;
+
+    if (filterByActiveClass && activeCanon && summary.hasClassLabels) {
       const sameClass = rawRows.filter((r) => {
         const cm = parseEokulClassLabel(r.className || "");
         return cm.canonicalKey && cm.canonicalKey === activeCanon;
@@ -1784,14 +1847,26 @@
       if (sameClass.length > 0) {
         candidateRows = sameClass;
         matchedClassSubset = true;
+      } else {
+        // Açık e-Okul sınıfı bu JSON paketinde hiç yok — başka sınıftan yanlış eşleştirme yapma!
+        candidateRows = [];
+        classMismatch = true;
       }
     }
+
     const byNo = new Map();
     for (const r of candidateRows) {
       const k = normalizeNo(r.schoolNumber || r.studentNumber || r.no);
       if (k) byNo.set(k, r);
     }
-    return { byNo, matchedClassSubset, totalRows: candidateRows.length };
+    return {
+      byNo,
+      matchedClassSubset,
+      classMismatch,
+      packetClasses: summary.classes,
+      classSummary: summary,
+      totalRows: candidateRows.length,
+    };
   }
 
   function transferSingleCellScore(doc, studentTr, slotKey, pktRow, options) {
@@ -1943,6 +2018,7 @@
     }
 
     const activeCanon = info.classMeta.canonicalKey;
+    const activeLabel = info.classMeta.shortClassName || info.classMeta.rawLabel || "";
     const indexBySlot = {};
     for (const slotKey of validSlots) {
       indexBySlot[slotKey] = buildPacketIndexForActiveClass(
@@ -1952,7 +2028,95 @@
       );
     }
 
+    const allSlotsClassMismatched =
+      validSlots.length > 0 &&
+      validSlots.every((k) => Boolean(indexBySlot[k] && indexBySlot[k].classMismatch));
+
     const table = findGradeTable(doc);
+
+    // Tüm seçili paketler başka bir sınıfa aitse 38 boş satır eklemek yerine net sınıf uyuşmazlığı uyarısı göster
+    if (allSlotsClassMismatched) {
+      const allPacketClasses = Array.from(
+        new Set(validSlots.flatMap((k) => indexBySlot[k].packetClasses || []))
+      );
+      const clsPreview =
+        allPacketClasses.slice(0, 8).join(", ") +
+        (allPacketClasses.length > 8 ? ` (+${allPacketClasses.length - 8} sınıf daha)` : "");
+      const errorMsg = `Sınıf Uyuşmazlığı: Açık e-Okul sayfası "${activeLabel}", ancak yüklediğiniz Hızlı Oku JSON paketi yalnızca şu sınıf(lar)ı içeriyor: ${clsPreview}. e-Okul'da uyumlu bir sınıfa geçin veya Hızlı Oku'dan "${activeLabel}" / "Tüm Sınavlar Birleşik JSON" dosyasını indirin.`;
+
+      if (opts.showTopBanner && table && table.parentNode) {
+        const banner = doc.createElement("div");
+        banner.id = "ho-inline-preview-banner";
+        banner.style.cssText =
+          "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:9px 11px;margin:6px 0;border-radius:8px;border:2px solid #be123c;background:#fff1f2;color:#881337;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;";
+
+        const left = doc.createElement("div");
+        left.style.cssText = "display:flex;flex-direction:column;gap:4px;min-width:0;flex:1 1 320px;";
+        left.innerHTML = `<div style="display:flex;flex-wrap:wrap;align-items:center;gap:6px">
+            <span style="padding:2px 7px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">⚠ Sınıf Uyuşmazlığı</span>
+            <span style="padding:2px 6px;border-radius:5px;background:#ffffff;color:#0f172a;border:1px solid #fb7185;font-weight:800;font-size:11px">Açık e-Okul: ${activeLabel}</span>
+            <span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#78350f;border:1px solid #f59e0b;font-weight:800;font-size:11px">Yüklü JSON: ${clsPreview}</span>
+          </div>
+          <div style="font-size:11.5px;font-weight:700;color:#881337">Bu JSON dosyasında <strong>${activeLabel}</strong> öğrencileri bulunmuyor. e-Okul'dan paketteki sınıflardan birini seçip <strong>Listele</strong>'ye basın veya Hızlı Oku'dan <strong>${activeLabel}</strong> / <strong>Tüm Sınavlar Birleşik JSON</strong> dosyasını indirip yükleyin.</div>`;
+
+        const right = doc.createElement("div");
+        right.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:5px;";
+
+        const matchingDropdownOpts = (info.availableClasses || []).filter((opt) =>
+          allPacketClasses.some(
+            (pc) => parseEokulClassLabel(pc).canonicalKey === opt.canonicalKey
+          )
+        );
+        const classSelEl = doc.getElementById("ddlSinifiSubesi");
+        const listBtnEl = doc.getElementById("btnListele");
+        if (classSelEl && matchingDropdownOpts.length > 0) {
+          for (const opt of matchingDropdownOpts.slice(0, 4)) {
+            const swBtn = doc.createElement("button");
+            swBtn.type = "button";
+            swBtn.textContent = `↪ ${opt.shortClassName}'ye Geç`;
+            swBtn.style.cssText =
+              "padding:4px 8px;border-radius:6px;border:1px solid #075985;background:#0369a1;color:#ffffff;font-size:11px;font-weight:800;cursor:pointer;";
+            swBtn.addEventListener("click", () => {
+              classSelEl.value = opt.value;
+              const EventCtor = (doc.defaultView && doc.defaultView.Event) || Event;
+              classSelEl.dispatchEvent(new EventCtor("change", { bubbles: true }));
+              if (listBtnEl) listBtnEl.click();
+            });
+            right.appendChild(swBtn);
+          }
+        }
+
+        const closeBtn = doc.createElement("button");
+        closeBtn.type = "button";
+        closeBtn.id = "ho-banner-remove-preview";
+        closeBtn.textContent = "✕ Kapat";
+        closeBtn.style.cssText =
+          "padding:4px 9px;border-radius:6px;border:1px solid #64748b;background:#ffffff;color:#0f172a;font-size:11px;font-weight:800;cursor:pointer;";
+        closeBtn.addEventListener("click", () => clearInlinePreviewRows(doc));
+        right.appendChild(closeBtn);
+
+        banner.appendChild(left);
+        banner.appendChild(right);
+        table.parentNode.insertBefore(banner, table);
+      }
+
+      return {
+        ok: false,
+        classMismatch: true,
+        activeClassLabel: activeLabel,
+        packetClasses: allPacketClasses,
+        insertedRows: 0,
+        matchedStudents: 0,
+        absentStudents: 0,
+        mismatchStudents: 0,
+        unmatchedStudents: info.studentRowCount,
+        selectedSlots: validSlots,
+        selectedSlotLabels: validSlots.map((k) => resolveSlotDef(k).label),
+        isReadOnlyMode: true,
+        error: errorMsg,
+      };
+    }
+
     const rows = getDirectTableRows(table);
     const headerCells = rows.length > 0 ? getDirectRowCells(rows[0]) : [];
     const totalCols = Math.max(headerCells.length, 3);
@@ -1970,13 +2134,18 @@
     let mismatchStudents = 0;
     let unmatchedStudents = 0;
     let editableSlotCount = 0;
+    let lockedNoticeSlotCount = 0;
 
     for (const slotKey of validSlots) {
       if ((info.slotStates[slotKey] && info.slotStates[slotKey].editableCount) > 0) {
         editableSlotCount++;
       }
+      if (info.slotStates[slotKey] && info.slotStates[slotKey].lockedByNotice) {
+        lockedNoticeSlotCount++;
+      }
     }
     const isReadOnlyMode = editableSlotCount === 0;
+    const hasEokulLockNotice = lockedNoticeSlotCount > 0;
 
     for (let i = 1; i < rows.length; i++) {
       const studentTr = rows[i];
@@ -2219,7 +2388,13 @@
         ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;font-size:11px">Girmedi (G): ${absentStudents}</span>` : ""}
         ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">Uyuşmazlık: ${mismatchStudents}</span>` : ""}
         ${unmatchedStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#e2e8f0;color:#1e293b;font-weight:700;font-size:11px">Pakette Yok: ${unmatchedStudents}</span>` : ""}
-        <span style="padding:2px 6px;border-radius:5px;background:${isReadOnlyMode ? "#fffbeb" : "#ecfdf5"};color:${isReadOnlyMode ? "#92400e" : "#065f46"};border:1px solid ${isReadOnlyMode ? "#f59e0b" : "#34d399"};font-weight:800;font-size:11px">${isReadOnlyMode ? "🔒 Veri Girişi Pasif (Salt-Okunur Önizleme)" : "🔓 Veri Girişi Açık — Tek Tek veya Toplu Aktarabilirsiniz"}</span>`;
+        <span style="padding:2px 6px;border-radius:5px;background:${isReadOnlyMode || hasEokulLockNotice ? "#fffbeb" : "#ecfdf5"};color:${isReadOnlyMode || hasEokulLockNotice ? "#92400e" : "#065f46"};border:1px solid ${isReadOnlyMode || hasEokulLockNotice ? "#f59e0b" : "#34d399"};font-weight:800;font-size:11px">${
+          isReadOnlyMode
+            ? "🔒 Veri Girişi Pasif (Salt-Okunur Önizleme)"
+            : hasEokulLockNotice
+              ? "⚠️ e-Okul Kilidi Algılandı (Süre Dolmuş · Salt Önizleme Önerilir)"
+              : "🔓 Veri Girişi Açık — Tek Tek veya Toplu Aktarabilirsiniz"
+        }</span>`;
 
       const rightDiv = doc.createElement("div");
       rightDiv.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
@@ -2359,6 +2534,7 @@
     formatDateTimeTr,
     detectEokulPage,
     extractRosterFromPage,
+    summarizePacketClasses,
     computeZeroLossRosterDiff,
     resolveRosterBaselineEntry,
     comparePageRosterWithStored,

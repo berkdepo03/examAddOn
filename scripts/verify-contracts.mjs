@@ -417,4 +417,36 @@ test("13. e-Okul sayfa içi değişiklik işaretleme ve temiz yeniden okuma (roz
   assert.equal(doc.getElementById("ho-roster-diff-banner"), null);
 });
 
+test("15. Sınıf uyuşmazlığı koruması: 5-O sayfasında yalnızca 6-E içeren JSON açıkça raporlanır", () => {
+  const only6ePacket = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "101", fullName: "ÖRNEK ÖĞRENCİ BİR", className: "6-E", score: 90, status: "SCORED" },
+      { schoolNumber: "102", fullName: "ÖRNEK ÖĞRENCİ İKİ", className: "6-E", score: 80, status: "SCORED" },
+    ],
+  };
+  const sumMismatch = Core.summarizePacketClasses(only6ePacket, "5-o");
+  assert.equal(sumMismatch.hasClassLabels, true);
+  assert.equal(sumMismatch.classMismatch, true);
+  assert.equal(sumMismatch.hasActiveClass, false);
+  assert.deepEqual(Array.from(sumMismatch.classes), ["6-E"]);
+
+  const multiClassPacket = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      ...only6ePacket.rows,
+      { schoolNumber: "201", fullName: "DENEME ÖĞRENCİ A", className: "5-O", score: 95, status: "SCORED" },
+    ],
+  };
+  const sumMatch = Core.summarizePacketClasses(multiClassPacket, "5-o");
+  assert.equal(sumMatch.classMismatch, false);
+  assert.equal(sumMatch.hasActiveClass, true);
+  assert.equal(sumMatch.activeClassRowCount, 1);
+  assert.deepEqual(Array.from(sumMatch.classes), ["5-O", "6-E"]);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);
