@@ -995,10 +995,20 @@
     // Otomatik satır altı önizleme açıldıysa hemen göster; kapatıldıysa temizle
     if (prev.autoPreviewScores !== uiState.settings.autoPreviewScores) {
       if (uiState.settings.autoPreviewScores) {
-        runAutoInlineScorePreview();
+        const pv = runAutoInlineScorePreview();
+        if ((!pv || !pv.ok) && Core.applyEokulPageScoreHighlights) {
+          Core.applyEokulPageScoreHighlights(document, {
+            exclude6000Plus: uiState.settings.exclude6000Plus,
+          });
+        }
       } else {
         Core.clearInlinePreviewRows(document);
         uiState.lastPreviewResult = null;
+        if (Core.applyEokulPageScoreHighlights) {
+          Core.applyEokulPageScoreHighlights(document, {
+            exclude6000Plus: uiState.settings.exclude6000Plus,
+          });
+        }
       }
     } else if (
       document.getElementById("ho-inline-preview-banner") &&
@@ -1008,6 +1018,13 @@
         prev.allowAbsentG !== uiState.settings.allowAbsentG)
     ) {
       runInlineScorePreview(false);
+    } else if (
+      prev.exclude6000Plus !== uiState.settings.exclude6000Plus &&
+      Core.applyEokulPageScoreHighlights
+    ) {
+      Core.applyEokulPageScoreHighlights(document, {
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+      });
     }
 
     renderDock();
@@ -1044,6 +1061,11 @@
       }
     );
     uiState.lastPreviewResult = res;
+    if (res && !res.ok && Core.applyEokulPageScoreHighlights) {
+      Core.applyEokulPageScoreHighlights(document, {
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+      });
+    }
     if (!isAuto) {
       uiState.notice = res.ok ? "" : res.error;
       uiState.noticeTone = res.ok ? "ok" : res.noScoresForClass ? "info" : "err";
@@ -1402,8 +1424,18 @@
     }
 
     // 2) Varsayılan açık: Yüklü puan paketi varsa satır altında otomatik önizleme (aktarım yalnızca tıklanınca!)
+    // Not paketi yoksa/uyuşmuyorsa bile e-Okul'daki G sınav hücreleri (turuncu) ve boş not satırları (açık sarı-turuncu) belirginleştirilir.
     if (uiState.settings.autoPreviewScores && Object.keys(uiState.scorePacketsBySlot).length > 0) {
-      runAutoInlineScorePreview();
+      const pv = runAutoInlineScorePreview();
+      if ((!pv || !pv.ok) && Core.applyEokulPageScoreHighlights) {
+        Core.applyEokulPageScoreHighlights(document, {
+          exclude6000Plus: uiState.settings.exclude6000Plus,
+        });
+      }
+    } else if (Core.applyEokulPageScoreHighlights) {
+      Core.applyEokulPageScoreHighlights(document, {
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+      });
     }
 
     renderDock();
@@ -1753,10 +1785,10 @@
       <input type="file" id="ho-score-file" accept=".json,application/json" class="hidden-input" />
       ${
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
-          ? `<div class="box ${uiState.lastPreviewResult.diffScoreStudents > 0 ? "warn" : "ok"}">
+          ? `<div class="box ${uiState.lastPreviewResult.diffScoreStudents > 0 ? "err" : uiState.lastPreviewResult.emptyScoreStudents > 0 ? "warn" : "ok"}">
                <strong>Satır Altı Önizleme ${s.autoPreviewScores ? "(Otomatik Aktif)" : "Eklendi"} ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
-               Aktarıma Hazır: <strong>${uiState.lastPreviewResult.readyToTransferStudents ?? uiState.lastPreviewResult.matchedStudents}</strong>${uiState.lastPreviewResult.sameScoreStudents > 0 ? ` · ✓ Aynı: <strong>${uiState.lastPreviewResult.sameScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.diffScoreStudents > 0 ? ` · ⚠ Farklı (Korundu): <strong>${uiState.lastPreviewResult.diffScoreStudents}</strong>` : ""} · G: <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi (mevcut notlarla kıyaslandı).</em>" : "<br/><em>Otomatik aktarım yapılmaz — yalnızca boş kutulardaki puan düğmesine (ör. 75 ↑) tıkladığınızda aktarılır; aynı notlar '✓ Aynı', farklı notlar korunur.</em>"}
+               Aktarıma Hazır: <strong>${uiState.lastPreviewResult.readyToTransferStudents ?? uiState.lastPreviewResult.matchedStudents}</strong>${uiState.lastPreviewResult.emptyScoreStudents > 0 ? ` · ⚠ Notu Boş: <strong>${uiState.lastPreviewResult.emptyScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.sameScoreStudents > 0 ? ` · ✓ Aynı: <strong>${uiState.lastPreviewResult.sameScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.diffScoreStudents > 0 ? ` · 🔴 Farklı (Korundu): <strong>${uiState.lastPreviewResult.diffScoreStudents}</strong>` : ""} · 🟠 G: <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi (mevcut notlarla kıyaslandı).</em>" : "<br/><em>Otomatik aktarım yapılmaz — boş notlar açık sarı-turuncu, farklı notlar kırmızı, G sınav kutuları turuncu vurgulanır; aynı notlar yalnızca puan sütununda '✓ Aynı' görünür.</em>"}
              </div>`
           : ""
       }

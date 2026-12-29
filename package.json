@@ -1,6 +1,6 @@
 {
   "name": "exam-addon",
-  "version": "1.7.1",
+  "version": "1.7.2",
   "private": true,
   "type": "module",
   "description": "Hızlı Oku ↔ e-Okul bağımsız Manifest V3 tarayıcı eklentisi (Chrome, Edge, Firefox) — versiyonlu JSON veri sözleşmesi, satır altı önizleme ve kayıpsız öğrenci listesi aktarımı.",

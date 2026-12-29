@@ -1778,4 +1778,248 @@ test("28. Seçici olası aynı öğrenci birleştirme tespiti, yanlış pozitif 
   assert.equal(bundle.classes[0].approvedMerges[0].newStudentNumber, "3332");
 });
 
+test("29. Boş not satırı (açık sarı-turuncu), çarpıklık (kırmızı), G sınav hücresi (yalnızca sınav kutusu turuncu) ve isim altında Aynı olmaması (v1.7.2)", () => {
+  function mkEl(tag, text = "") {
+    const node = {
+      tagName: tag.toUpperCase(),
+      id: "",
+      type: "",
+      value: "",
+      checked: false,
+      disabled: false,
+      readOnly: false,
+      className: "",
+      title: "",
+      style: {},
+      dataset: {},
+      attrs: {},
+      children: [],
+      listeners: {},
+      parentNode: null,
+      ownerDocument: null,
+      _text: text,
+      get textContent() {
+        return this._text + this.children.map((c) => c.textContent).join("");
+      },
+      set textContent(v) {
+        this._text = String(v);
+        this.children = [];
+      },
+      set innerHTML(v) { this._text = String(v); },
+      get innerHTML() { return this._text; },
+      setAttribute(k, v) { this.attrs[k] = String(v); },
+      getAttribute(k) { return this.attrs[k] ?? null; },
+      removeAttribute(k) { delete this.attrs[k]; },
+      appendChild(ch) {
+        ch.parentNode = this;
+        ch.ownerDocument = this.ownerDocument;
+        this.children.push(ch);
+        return ch;
+      },
+      insertBefore(n, ref) {
+        n.parentNode = this;
+        n.ownerDocument = this.ownerDocument;
+        const idx = this.children.indexOf(ref);
+        if (idx >= 0) this.children.splice(idx, 0, n);
+        else this.children.push(n);
+      },
+      insertAdjacentElement(pos, el) {
+        if (pos === "afterend" && this.parentNode) {
+          el.parentNode = this.parentNode;
+          el.ownerDocument = this.ownerDocument;
+          const idx = this.parentNode.children.indexOf(this);
+          this.parentNode.children.splice(idx + 1, 0, el);
+        }
+      },
+      remove() {
+        if (!this.parentNode) return;
+        const idx = this.parentNode.children.indexOf(this);
+        if (idx >= 0) this.parentNode.children.splice(idx, 1);
+      },
+      addEventListener(ev, fn) { (this.listeners[ev] ||= []).push(fn); },
+      dispatchEvent(ev) {
+        const list = this.listeners[ev.type] || [];
+        for (const fn of list) fn({ target: this });
+      },
+      click() { this.dispatchEvent({ type: "click" }); },
+      cloneNode(deep) {
+        const cp = mkEl(this.tagName, this._text);
+        cp.id = this.id;
+        cp.value = this.value;
+        cp.attrs = { ...this.attrs };
+        if (deep) for (const ch of this.children) cp.appendChild(ch.cloneNode(true));
+        return cp;
+      },
+      querySelector(sel) { return this.querySelectorAll(sel)[0] || null; },
+      querySelectorAll(sel) {
+        const out = [];
+        const walk = (n) => {
+          for (const ch of n.children || []) {
+            let hit = false;
+            if (sel === 'tr[data-ho-preview-subrow="1"]') hit = ch.tagName === "TR" && ch.attrs["data-ho-preview-subrow"] === "1";
+            else if (sel === "[data-ho-cell-highlight]") hit = "data-ho-cell-highlight" in ch.attrs;
+            else if (sel === "[data-ho-row-mark]") hit = "data-ho-row-mark" in ch.attrs;
+            else if (sel === "[data-ho-input-mark]") hit = "data-ho-input-mark" in ch.attrs;
+            else if (sel === "button[data-ho-transfer-one]") hit = ch.tagName === "BUTTON" && "data-ho-transfer-one" in ch.attrs;
+            else if (sel === 'span[data-ho-score-state="same"]') hit = ch.tagName === "SPAN" && ch.attrs["data-ho-score-state"] === "same";
+            else if (sel === 'span[data-ho-score-state="different"]') hit = ch.tagName === "SPAN" && ch.attrs["data-ho-score-state"] === "different";
+            else if (sel.includes("input")) hit = ch.tagName === "INPUT";
+            else if (sel === ".ho-inline-status-pill") hit = ch.className === "ho-inline-status-pill";
+            if (hit) out.push(ch);
+            walk(ch);
+          }
+        };
+        walk(this);
+        return out;
+      },
+    };
+    return node;
+  }
+
+  const wrap = mkEl("div");
+  const tbl = mkEl("table");
+  tbl.id = "dgListem";
+  const tbody = mkEl("tbody");
+  tbl.appendChild(tbody);
+  wrap.appendChild(tbl);
+  const sel = {
+    tagName: "SELECT",
+    selectedIndex: 0,
+    options: [{ value: "6e", textContent: "6. Sınıf / E Şubesi" }],
+  };
+  const doc = {
+    defaultView: { Event: function MockEvent(t) { this.type = t; } },
+    getElementById(id) {
+      if (id === "dgListem") return tbl;
+      if (id === "ddlSinifiSubesi") return sel;
+      if (id === "ho-inline-preview-banner") {
+        return wrap.children.find((c) => c.id === "ho-inline-preview-banner") || null;
+      }
+      return null;
+    },
+    querySelectorAll(s) { return wrap.querySelectorAll(s); },
+    createElement(t) { const el = mkEl(t); el.ownerDocument = doc; return el; },
+  };
+  wrap.ownerDocument = doc; tbl.ownerDocument = doc; tbody.ownerDocument = doc;
+
+  const hdr = doc.createElement("tr");
+  ["Okul No", "Adı Soyadı", "1.Sınav", "2.Sınav"].forEach((h) => {
+    const td = doc.createElement("td"); td.textContent = h; hdr.appendChild(td);
+  });
+  tbody.appendChild(hdr);
+
+  const rowMap = {};
+  function addStu(no, nm, s1Val, s2Val) {
+    const tr = doc.createElement("tr");
+    const tdNo = doc.createElement("td"); tdNo.textContent = no;
+    const tdNm = doc.createElement("td"); tdNm.textContent = nm;
+    const tdS1 = doc.createElement("td");
+    const inp1 = doc.createElement("input"); inp1.type = "text"; inp1.value = s1Val;
+    tdS1.appendChild(inp1);
+    const tdS2 = doc.createElement("td");
+    const inp2 = doc.createElement("input"); inp2.type = "text"; inp2.value = s2Val;
+    tdS2.appendChild(inp2);
+    tr.appendChild(tdNo); tr.appendChild(tdNm); tr.appendChild(tdS1); tr.appendChild(tdS2);
+    tbody.appendChild(tr);
+    rowMap[no] = { tr, tdNo, tdNm, tdS1, inp1, tdS2, inp2 };
+  }
+
+  // 101: Aynı (1.Sınav = 88 == 88)
+  // 102: Çarpıklık (1.Sınav = 60 != 74)
+  // 103: Boş (1.Sınav = "", pakette 92 var)
+  // 104: Girmedi G (1.Sınav = "G", pakette G -> sadece 1.Sınav hücresi turuncu, satırın geri kalanı normal!)
+  // 105: Notu hiç yok / Boş (1.Sınav = "", pakette yok -> satır boyunca açık sarı-turuncu)
+  // 106: 2.Sınav çarpıklığı testi için (1.Sınav = 80 == 80, 2.Sınav = 55 != 78)
+  addStu("101", "ÖRNEK AYNI ÖĞRENCİ", "88", "80");
+  addStu("102", "ÖRNEK ÇARPIK ÖĞRENCİ", "60", "80");
+  addStu("103", "ÖRNEK BOŞ ÖĞRENCİ", "", "80");
+  addStu("104", "ÖRNEK GİRMEDİ ÖĞRENCİ", "G", "80");
+  addStu("105", "ÖRNEK EKSİK NOTLU", "", "80");
+  addStu("106", "ÖRNEK İKİNCİ SINAV ÇARPIK", "80", "55");
+
+  const pktS1 = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [
+      { schoolNumber: "101", fullName: "ÖRNEK AYNI ÖĞRENCİ", className: "6-E", score: 88, status: "SCORED" },
+      { schoolNumber: "102", fullName: "ÖRNEK ÇARPIK ÖĞRENCİ", className: "6-E", score: 74, status: "SCORED" },
+      { schoolNumber: "103", fullName: "ÖRNEK BOŞ ÖĞRENCİ", className: "6-E", score: 92, status: "SCORED" },
+      { schoolNumber: "104", fullName: "ÖRNEK GİRMEDİ ÖĞRENCİ", className: "6-E", score: "G", status: "ABSENT_G" },
+      { schoolNumber: "106", fullName: "ÖRNEK İKİNCİ SINAV ÇARPIK", className: "6-E", score: 80, status: "SCORED" },
+    ],
+  };
+
+  const pv1 = Core.renderInlinePreviewRows(doc, pktS1, { selectedSlots: ["yazili_1"] });
+  assert.equal(pv1.ok, true);
+  assert.equal(pv1.emptyScoreStudents, 2, "103 ve 105 notu boş sayılmalı");
+  assert.equal(pv1.diffScoreStudents, 1, "102 çarpıklık olarak sayılmalı");
+  assert.equal(pv1.absentStudents, 1, "104 G olarak sayılmalı");
+
+  // 1) İsim altında gereksiz "Aynı" ibaresi OLMAMALI, yalnızca 1.Sınav altında "✓ Aynı" olmalı!
+  const subRows = doc.querySelectorAll('tr[data-ho-preview-subrow="1"]');
+  const sub101 = subRows.find((r) => r.getAttribute("data-ho-for-no") === "101");
+  assert.equal(sub101.children[1].textContent.trim(), "", "Adı Soyadı altında gereksiz 'Aynı' ibaresi olmamalı");
+  assert.equal(sub101.children[2].textContent.trim(), "✓ Aynı", "Sınav puanı sütunu altında '✓ Aynı' görünmeli");
+  assert.equal(rowMap["101"].tdNm.getAttribute("data-ho-cell-highlight"), null, "Aynı satır boyanmamalı");
+
+  // 2) Çarpıklık (102): satır boyunca KIRMIZI (#fee2e2), 1.Sınav hücresi koyu kırmızı (#fecaca), alt rozet kırmızı (#be123c)
+  assert.equal(rowMap["102"].tdNo.style.backgroundColor, "#fee2e2");
+  assert.equal(rowMap["102"].tdNm.style.backgroundColor, "#fee2e2");
+  assert.equal(rowMap["102"].tdS1.style.backgroundColor, "#fecaca");
+  assert.equal(rowMap["102"].tdS2.style.backgroundColor, "#fee2e2");
+  assert.equal(rowMap["102"].tr.style.backgroundColor || "", "", "tr.style.backgroundColor e-Okul hover güvenliği için boş kalmalı");
+  const sub102 = subRows.find((r) => r.getAttribute("data-ho-for-no") === "102");
+  assert.match(sub102.children[2].children[0].style.cssText, /#be123c/, "Çarpıklık rozeti kırmızı olmalı");
+
+  // 3) Boş not satırları (103 ve 105): satır boyunca AÇIK SARI-TURUNCU (#fef3c7)
+  assert.equal(rowMap["103"].tdNo.style.backgroundColor, "#fef3c7");
+  assert.equal(rowMap["103"].tdNm.style.backgroundColor, "#fef3c7");
+  assert.equal(rowMap["103"].tdS1.style.backgroundColor, "#fde68a");
+  assert.equal(rowMap["105"].tdNo.style.backgroundColor, "#fef3c7");
+  assert.equal(rowMap["105"].tdNm.style.backgroundColor, "#fef3c7");
+
+  // 4) Sınava Girmeyen G (104): YALNIZCA 1.Sınav hücresi TURUNCU (#fed7aa), diğer sütunlar boyanmamalı!
+  assert.equal(rowMap["104"].tdS1.style.backgroundColor, "#fed7aa", "G yazılı 1.Sınav hücresi turuncu olmalı");
+  assert.equal(rowMap["104"].inp1.style.backgroundColor, "#fed7aa", "G input arka planı turuncu olmalı");
+  assert.equal(rowMap["104"].tdNo.getAttribute("data-ho-cell-highlight"), null, "G satırında Okul No turuncu olmamalı");
+  assert.equal(rowMap["104"].tdNm.getAttribute("data-ho-cell-highlight"), null, "G satırında Ad Soyad turuncu olmamalı");
+  assert.equal(rowMap["104"].tdS2.getAttribute("data-ho-cell-highlight"), null, "G satırında 2.Sınav turuncu olmamalı");
+
+  // 5) 103'ün boş notu (92 ↑) tıklandığında 103'ün boş satır vurgusu anında temizlenmeli!
+  const btn103 = doc.querySelectorAll("button[data-ho-transfer-one]")[0];
+  assert.equal(btn103.textContent, "92 ↑");
+  btn103.click();
+  assert.equal(rowMap["103"].inp1.value, "92");
+  assert.equal(rowMap["103"].tdNm.style.backgroundColor || "", "", "Not aktarıldıktan sonra boş satır rengi kalkmalı");
+
+  // 6) 2. Sınav çarpıklığı testi (106: e-Okul 2.Sınav=55 ≠ Hızlı Oku 78 -> satır boyunca KIRMIZI!)
+  const pktS2 = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_2",
+    rows: [
+      { schoolNumber: "106", fullName: "ÖRNEK İKİNCİ SINAV ÇARPIK", className: "6-E", score: 78, status: "SCORED" },
+    ],
+  };
+  const pv2 = Core.renderInlinePreviewRows(doc, pktS2, { selectedSlots: ["yazili_2"] });
+  assert.equal(pv2.ok, true);
+  assert.equal(pv2.diffScoreStudents, 1);
+  assert.equal(rowMap["106"].tdNm.style.backgroundColor, "#fee2e2", "2. Sınav çarpıklığında satır kırmızı olmalı");
+  assert.equal(rowMap["106"].tdS2.style.backgroundColor, "#fecaca", "2. Sınav çarpıklık hücresi koyu kırmızı olmalı");
+  assert.equal(rowMap["104"].tdS1.style.backgroundColor, "#fed7aa", "2. Sınav incelenirken bile 1.Sınav G hücresi turuncu görünmeye devam etmeli");
+
+  // 7) Puan paketi olmadan standalone vurgulama (applyEokulPageScoreHighlights) + tam temizlik (clearInlinePreviewRows)
+  Core.clearInlinePreviewRows(doc);
+  assert.equal(doc.querySelectorAll("[data-ho-cell-highlight]").length, 0, "Önizleme kaldırılınca tüm hücre vurguları temizlenmeli");
+  const standaloneRes = Core.applyEokulPageScoreHighlights(doc, { exclude6000Plus: true });
+  assert.equal(standaloneRes.ok, true);
+  assert.equal(standaloneRes.absentGCellCount, 1, "Standalone modda 104'ün G hücresi tespit edilmeli");
+  assert.equal(standaloneRes.emptyRowCount, 1, "Standalone modda yalnızca notu boş kalan 105 satırı vurgulanmalı");
+  assert.equal(rowMap["104"].tdS1.style.backgroundColor, "#fed7aa");
+  assert.equal(rowMap["105"].tdNm.style.backgroundColor, "#fef3c7");
+  Core.clearPageHighlights(doc);
+  assert.equal(doc.querySelectorAll("[data-ho-cell-highlight]").length, 0);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

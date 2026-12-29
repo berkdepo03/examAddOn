@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Hızlı Oku ↔ e-Okul Köprüsü (examAddOn)
 // @namespace    https://github.com/berkdepo03/examAddOn
-// @version      1.7.1
+// @version      1.7.2
 // @description  Hızlı Oku sınav puanlarını versiyonlu JSON sözleşmesiyle (v1.0.0–v1.1.0) e-Okul not girişine güvenli aktarır ve e-Okul sınıf listelerini kayıpsız (öğrenci silmeden) Hızlı Oku'ya çeker.
 // @author       berkdepo03
 // @homepageURL  https://github.com/berkdepo03/examAddOn
@@ -24,7 +24,7 @@
 /*
  * BU DOSYA scripts/build.mjs TARAFINDAN OTOMATİK ÜRETİLMİŞTİR — DOĞRUDAN DÜZENLEMEYİN.
  * Kaynak: extension/shared-eokul-core.js + extension/content-eokul.js + extension/content-hizlioku.js
- * Sürüm: examAddOn v1.7.1 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
+ * Sürüm: examAddOn v1.7.2 | Puan JSON: v1.0.0–v1.1.0 | Liste JSON: v1.1.0
  */
 (function bootstrapExamAddOnUserscript() {
   "use strict";
@@ -184,7 +184,7 @@
 
   // 1. Çekirdek Motor (shared-eokul-core.js)
 /*
- * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.7.0
+ * Hızlı Oku ↔ e-Okul Çekirdek Motoru (shared-eokul-core.js) — examAddOn v1.7.2
  * Depo: https://github.com/berkdepo03/examAddOn
  *
  * - Versiyonlu JSON Veri Sözleşmesi (Score Packet v1.0.0–v1.1.0 & Roster Bundle v1.0.0–v1.1.0) ile
@@ -199,7 +199,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.7.1";
+  const EXTENSION_VERSION = "1.7.2";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -3390,21 +3390,340 @@
     if (inputEl.dataset && inputEl.dataset.hoPrevInputBorder === undefined) {
       inputEl.dataset.hoPrevInputBorder = inputEl.style.border || "";
       inputEl.dataset.hoPrevInputBg = inputEl.style.backgroundColor || "";
+      inputEl.dataset.hoPrevInputColor = inputEl.style.color || "";
+      inputEl.dataset.hoPrevInputFontWeight = inputEl.style.fontWeight || "";
     }
     inputEl.setAttribute("data-ho-input-mark", tone || "ok");
     if (tone === "filled") {
       inputEl.style.border = "2px solid #047857";
       inputEl.style.backgroundColor = "#ecfdf5";
     } else if (tone === "absent") {
-      inputEl.style.border = "2px solid #b45309";
-      inputEl.style.backgroundColor = "#fffbeb";
-    } else if (tone === "mismatch") {
+      inputEl.style.border = "2px solid #c2410c";
+      inputEl.style.backgroundColor = "#fed7aa";
+      inputEl.style.color = "#9a3412";
+      inputEl.style.fontWeight = "800";
+    } else if (tone === "mismatch" || tone === "diff") {
       inputEl.style.border = "2px solid #be123c";
-      inputEl.style.backgroundColor = "#fff1f2";
+      inputEl.style.backgroundColor = "#fee2e2";
     } else if (tone === "kept") {
       inputEl.style.border = "2px solid #526071";
       inputEl.style.backgroundColor = "#f1f5f9";
     }
+  }
+
+  function saveCellHighlightPrevStyle(el) {
+    if (!el || !el.style || !el.dataset) return;
+    if (el.dataset.hoPrevCellBg === undefined) {
+      el.dataset.hoPrevCellBg = el.style.backgroundColor || "";
+      el.dataset.hoPrevCellBorder = el.style.border || "";
+      el.dataset.hoPrevCellBorderLeft = el.style.borderLeft || "";
+      el.dataset.hoPrevCellColor = el.style.color || "";
+      el.dataset.hoPrevCellFontWeight = el.style.fontWeight || "";
+    }
+  }
+
+  function restoreCellHighlight(el) {
+    if (!el || !el.style) return;
+    if (typeof el.removeAttribute === "function") {
+      el.removeAttribute("data-ho-cell-highlight");
+    }
+    if (el.dataset && el.dataset.hoPrevCellBg !== undefined) {
+      el.style.backgroundColor = el.dataset.hoPrevCellBg;
+      el.style.border = el.dataset.hoPrevCellBorder;
+      el.style.borderLeft = el.dataset.hoPrevCellBorderLeft;
+      el.style.color = el.dataset.hoPrevCellColor;
+      el.style.fontWeight = el.dataset.hoPrevCellFontWeight;
+      delete el.dataset.hoPrevCellBg;
+      delete el.dataset.hoPrevCellBorder;
+      delete el.dataset.hoPrevCellBorderLeft;
+      delete el.dataset.hoPrevCellColor;
+      delete el.dataset.hoPrevCellFontWeight;
+    }
+  }
+
+  function clearScoreVisualHighlights(doc) {
+    if (!doc || typeof doc.querySelectorAll !== "function") return 0;
+    const marked = doc.querySelectorAll("[data-ho-cell-highlight]");
+    let count = 0;
+    marked.forEach((el) => {
+      restoreCellHighlight(el);
+      count++;
+    });
+    return count;
+  }
+
+  function applyCellVisualHighlight(tdEl, kind, options) {
+    if (!tdEl || !tdEl.style) return;
+    const opts = options || {};
+    saveCellHighlightPrevStyle(tdEl);
+    if (typeof tdEl.setAttribute === "function") {
+      tdEl.setAttribute("data-ho-cell-highlight", kind);
+    }
+    const inp = opts.styleInput !== false ? findCellScoreInput(tdEl) : null;
+
+    if (kind === "diff_row") {
+      tdEl.style.backgroundColor = "#fee2e2";
+      if (opts.isFirstCell) tdEl.style.borderLeft = "4px solid #be123c";
+    } else if (kind === "diff_cell") {
+      tdEl.style.backgroundColor = "#fecaca";
+      tdEl.style.border = "2px solid #be123c";
+      if (inp && inp.style) {
+        saveCellHighlightPrevStyle(inp);
+        inp.setAttribute("data-ho-cell-highlight", "diff_cell");
+        inp.style.backgroundColor = "#fee2e2";
+        inp.style.border = "2px solid #be123c";
+      }
+    } else if (kind === "empty_row") {
+      tdEl.style.backgroundColor = "#fef3c7";
+      if (opts.isFirstCell) tdEl.style.borderLeft = "4px solid #d97706";
+    } else if (kind === "empty_cell") {
+      tdEl.style.backgroundColor = "#fde68a";
+      tdEl.style.border = "1.5px solid #d97706";
+      if (inp && inp.style) {
+        saveCellHighlightPrevStyle(inp);
+        inp.setAttribute("data-ho-cell-highlight", "empty_cell");
+        inp.style.backgroundColor = "#fffbeb";
+        inp.style.border = "1.5px solid #d97706";
+      }
+    } else if (kind === "absent_g_cell") {
+      tdEl.style.backgroundColor = "#fed7aa";
+      tdEl.style.border = "2px solid #c2410c";
+      tdEl.style.color = "#9a3412";
+      tdEl.style.fontWeight = "800";
+      if (inp && inp.style) {
+        saveCellHighlightPrevStyle(inp);
+        inp.setAttribute("data-ho-cell-highlight", "absent_g_cell");
+        inp.style.backgroundColor = "#fed7aa";
+        inp.style.border = "2px solid #c2410c";
+        inp.style.color = "#9a3412";
+        inp.style.fontWeight = "800";
+      }
+    }
+  }
+
+  function clearRowCellHighlights(cells, options) {
+    const opts = options || {};
+    const skipInputEl = opts.skipInputEl || null;
+    for (let c = 0; c < cells.length; c++) {
+      const td = cells[c];
+      if (!td) continue;
+      if (td.getAttribute && td.getAttribute("data-ho-cell-highlight")) {
+        restoreCellHighlight(td);
+      }
+      const inp = findCellScoreInput(td);
+      if (
+        inp &&
+        inp !== skipInputEl &&
+        inp.getAttribute &&
+        inp.getAttribute("data-ho-cell-highlight")
+      ) {
+        restoreCellHighlight(inp);
+      }
+    }
+  }
+
+  function applyRowVisualHighlightsForStudent(cells, rowState) {
+    if (!Array.isArray(cells) || cells.length === 0) return;
+    const st = rowState || {};
+    const rowTone = st.rowTone || "none"; // "diff" | "empty" | "none"
+    const diffCols = st.diffColIndices || new Set();
+    const emptyCols = st.emptyColIndices || new Set();
+    const absentGCols = st.absentGColIndices || new Set();
+
+    clearRowCellHighlights(cells);
+
+    if (rowTone === "diff") {
+      for (let c = 0; c < cells.length; c++) {
+        applyCellVisualHighlight(cells[c], "diff_row", {
+          isFirstCell: c === 0,
+          styleInput: false,
+        });
+      }
+      for (const colIdx of diffCols) {
+        if (cells[colIdx]) {
+          applyCellVisualHighlight(cells[colIdx], "diff_cell", { styleInput: true });
+        }
+      }
+    } else if (rowTone === "empty") {
+      for (let c = 0; c < cells.length; c++) {
+        applyCellVisualHighlight(cells[c], "empty_row", {
+          isFirstCell: c === 0,
+          styleInput: false,
+        });
+      }
+      for (const colIdx of emptyCols) {
+        if (cells[colIdx] && !absentGCols.has(colIdx)) {
+          applyCellVisualHighlight(cells[colIdx], "empty_cell", { styleInput: true });
+        }
+      }
+    }
+
+    // Sınava girmedi (G) olan sınav hücreleri yalnızca kendi sınav hücresinde belirgin turuncu vurgulanır
+    for (const colIdx of absentGCols) {
+      if (diffCols.has(colIdx)) continue;
+      if (cells[colIdx]) {
+        applyCellVisualHighlight(cells[colIdx], "absent_g_cell", { styleInput: true });
+      }
+    }
+  }
+
+  function refreshStudentSubrowToneAfterTransfer(doc, rowNo, studentTr, effectiveSlotKeys) {
+    if (!doc || !rowNo || !studentTr) return;
+    const info = detectEokulPage(doc);
+    const cells = getDirectRowCells(studentTr);
+    const slots =
+      Array.isArray(effectiveSlotKeys) && effectiveSlotKeys.length > 0
+        ? effectiveSlotKeys
+        : ["yazili_1"];
+
+    const emptyColIndices = new Set();
+    const absentGColIndices = new Set();
+    const examSlotKeys = ["yazili_1", "yazili_2", "yazili_3"];
+
+    for (const sk of examSlotKeys) {
+      const st = info.slotStates[sk];
+      if (!st || st.colIdx === null || !cells[st.colIdx]) continue;
+      const v = normalizeComparableScoreVal(readCellTextOrInputValue(cells[st.colIdx]));
+      if (v === "G") absentGColIndices.add(st.colIdx);
+    }
+
+    for (const sk of slots) {
+      const st = info.slotStates[sk];
+      if (!st || st.colIdx === null || !cells[st.colIdx]) continue;
+      const v = normalizeComparableScoreVal(readCellTextOrInputValue(cells[st.colIdx]));
+      if (!v) emptyColIndices.add(st.colIdx);
+      else if (v === "G" && sk.startsWith("yazili_")) absentGColIndices.add(st.colIdx);
+    }
+
+    // Satırdaki mevcut td vurgularını güncelle (doldurulan input'un yeşil çerçevesini koru)
+    const filledInputs = new Map();
+    for (let c = 0; c < cells.length; c++) {
+      const inp = findCellScoreInput(cells[c]);
+      if (inp && inp.getAttribute && inp.getAttribute("data-ho-input-mark")) {
+        filledInputs.set(c, {
+          el: inp,
+          border: inp.style.border,
+          bg: inp.style.backgroundColor,
+          color: inp.style.color,
+          fw: inp.style.fontWeight,
+        });
+      }
+    }
+
+    applyRowVisualHighlightsForStudent(cells, {
+      rowTone: emptyColIndices.size > 0 ? "empty" : "none",
+      diffColIndices: new Set(),
+      emptyColIndices,
+      absentGColIndices,
+    });
+
+    for (const [cIdx, saved] of filledInputs.entries()) {
+      if (absentGColIndices.has(cIdx)) continue;
+      saved.el.style.border = saved.border;
+      saved.el.style.backgroundColor = saved.bg;
+      if (saved.color) saved.el.style.color = saved.color;
+      if (saved.fw) saved.el.style.fontWeight = saved.fw;
+    }
+
+    // Alt önizleme satırı da artık boş değilse açık sarı-turuncudan sade maviye dönsün
+    if (emptyColIndices.size === 0) {
+      const subRows = Array.from(doc.querySelectorAll('tr[data-ho-preview-subrow="1"]'));
+      const targetSub = subRows.find((tr) => tr.getAttribute("data-ho-for-no") === String(rowNo));
+      if (targetSub && targetSub.getAttribute("data-ho-row-tone") === "empty") {
+        targetSub.setAttribute("data-ho-row-tone", "normal");
+        targetSub.style.backgroundColor = "#f0f9ff";
+        targetSub.style.borderBottom = "2px solid #7dd3fc";
+        const subCells = getDirectRowCells(targetSub);
+        subCells.forEach((td, idx) => {
+          td.style.borderColor = "#bae6fd";
+          td.style.backgroundColor = absentGColIndices.has(idx) ? "#ffedd5" : "#f0f9ff";
+        });
+      }
+    }
+  }
+
+  /**
+   * Yüklü puan paketi olmadan (veya aktif sınıfa ait puan paketi henüz yokken) bile
+   * e-Okul not tablosundaki G (Sınava Girmedi) sınav hücrelerini turuncu,
+   * kısmen not girilmiş sınavlarda notu boş kalan öğrencileri satır boyunca açık sarı-turuncu vurgular.
+   */
+  function applyEokulPageScoreHighlights(doc, options) {
+    const opts = Object.assign({ exclude6000Plus: true }, options || {});
+    const info = detectEokulPage(doc);
+    if (!info.hasTable) {
+      return { ok: false, emptyRowCount: 0, absentGCellCount: 0 };
+    }
+    const table = findGradeTable(doc);
+    const rows = getDirectTableRows(table);
+    const { noColIdx, nameColIdx } = info.headerInfo;
+    const examSlotKeys = ["yazili_1", "yazili_2", "yazili_3"];
+
+    clearScoreVisualHighlights(doc);
+
+    // Hangi sınav sütunlarında en az 1 not girilmiş olduğunu tespit et
+    const examColIndices = [];
+    const filledCountByCol = new Map();
+    for (const sk of examSlotKeys) {
+      const st = info.slotStates[sk];
+      if (!st || st.colIdx === null) continue;
+      examColIndices.push({ slotKey: sk, colIdx: st.colIdx });
+      filledCountByCol.set(st.colIdx, 0);
+    }
+
+    const parsedRows = [];
+    for (let i = 1; i < rows.length; i++) {
+      const tr = rows[i];
+      const cells = getDirectRowCells(tr);
+      if (cells.length < 2) continue;
+      const rowNo = normalizeNo(readCleanCellText(cells[noColIdx]));
+      const rowName = readCleanCellText(cells[nameColIdx]);
+      if (!rowNo || !rowName) continue;
+      const is6000 = Boolean(opts.exclude6000Plus && isStudentNumber6000Plus(rowNo));
+      const valsByCol = new Map();
+      for (const { colIdx } of examColIndices) {
+        if (!cells[colIdx]) continue;
+        const val = normalizeComparableScoreVal(readCellTextOrInputValue(cells[colIdx]));
+        valsByCol.set(colIdx, val);
+        if (val !== "" && !is6000) {
+          filledCountByCol.set(colIdx, (filledCountByCol.get(colIdx) || 0) + 1);
+        }
+      }
+      parsedRows.push({ tr, cells, rowNo, is6000, valsByCol });
+    }
+
+    const activeGradedCols = new Set(
+      examColIndices
+        .filter(({ colIdx }) => (filledCountByCol.get(colIdx) || 0) > 0)
+        .map(({ colIdx }) => colIdx)
+    );
+
+    let emptyRowCount = 0;
+    let absentGCellCount = 0;
+
+    for (const pr of parsedRows) {
+      const emptyCols = new Set();
+      const absentGCols = new Set();
+      for (const { colIdx } of examColIndices) {
+        const val = pr.valsByCol.get(colIdx) || "";
+        if (val === "G") {
+          absentGCols.add(colIdx);
+          absentGCellCount++;
+        } else if (!val && !pr.is6000 && activeGradedCols.has(colIdx)) {
+          emptyCols.add(colIdx);
+        }
+      }
+      if (emptyCols.size > 0 || absentGCols.size > 0) {
+        if (emptyCols.size > 0) emptyRowCount++;
+        applyRowVisualHighlightsForStudent(pr.cells, {
+          rowTone: emptyCols.size > 0 ? "empty" : "none",
+          diffColIndices: new Set(),
+          emptyColIndices: emptyCols,
+          absentGColIndices: absentGCols,
+        });
+      }
+    }
+
+    return { ok: true, emptyRowCount, absentGCellCount };
   }
 
   function syncInlineSubrowPillState(doc, rowNo, slotKey, displayVal, tone) {
@@ -3418,8 +3737,8 @@
     if (tone === "filled" || tone === "absent") {
       btn.textContent = `${displayVal} ✓`;
       btn.setAttribute("data-ho-transferred", "1");
-      btn.style.background = tone === "absent" ? "#9a3412" : "#0369a1";
-      btn.style.borderColor = tone === "absent" ? "#7c2d12" : "#075985";
+      btn.style.background = tone === "absent" ? "#c2410c" : "#0369a1";
+      btn.style.borderColor = tone === "absent" ? "#9a3412" : "#075985";
       btn.title = `${displayVal} değeri e-Okul kutusuna aktarıldı (tekrar tıklayarak yeniden yazabilirsiniz).`;
     } else if (tone === "closed") {
       btn.textContent = `${displayVal} ⚠`;
@@ -3430,6 +3749,7 @@
 
   function clearPageHighlights(doc) {
     if (!doc) return;
+    clearScoreVisualHighlights(doc);
     doc.querySelectorAll("[data-ho-row-mark]").forEach((tr) => {
       tr.removeAttribute("data-ho-row-mark");
       if (tr.dataset.hoPrevBg !== undefined) {
@@ -3451,6 +3771,14 @@
       if (inp.dataset && inp.dataset.hoPrevInputBg !== undefined) {
         inp.style.backgroundColor = inp.dataset.hoPrevInputBg;
         delete inp.dataset.hoPrevInputBg;
+      }
+      if (inp.dataset && inp.dataset.hoPrevInputColor !== undefined) {
+        inp.style.color = inp.dataset.hoPrevInputColor;
+        delete inp.dataset.hoPrevInputColor;
+      }
+      if (inp.dataset && inp.dataset.hoPrevInputFontWeight !== undefined) {
+        inp.style.fontWeight = inp.dataset.hoPrevInputFontWeight;
+        delete inp.dataset.hoPrevInputFontWeight;
       }
     });
     doc.querySelectorAll(".ho-inline-status-pill").forEach((el) => el.remove());
@@ -3685,8 +4013,11 @@
       if (cmpScore.state === "same") {
         alreadySameCount++;
         skippedFilledCount++;
-        markScoreInputEl(inputEl, "kept");
-        attachInlineRowBadge(cells[nameColIdx], "✓ Aynı", "#047857", "#ffffff");
+        if (cmpScore.existingNorm === "G" && slotDef.key.startsWith("yazili_")) {
+          applyCellVisualHighlight(cells[slotState.colIdx], "absent_g_cell", { styleInput: true });
+        } else {
+          markScoreInputEl(inputEl, "kept");
+        }
         details.push({
           schoolNumber: rowNo,
           pageName: rowName,
@@ -3699,11 +4030,17 @@
       if (opts.skipAlreadyFilled && cmpScore.state === "different") {
         skippedDiffCount++;
         skippedFilledCount++;
-        markScoreInputEl(inputEl, "kept");
+        applyRowVisualHighlightsForStudent(cells, {
+          rowTone: "diff",
+          diffColIndices: new Set([slotState.colIdx]),
+          emptyColIndices: new Set(),
+          absentGColIndices: new Set(),
+        });
+        markScoreInputEl(inputEl, "diff");
         attachInlineRowBadge(
           cells[nameColIdx],
           `⚠ Farklı (${cmpScore.existingNorm} ≠ ${cmpScore.targetNorm})`,
-          "#b45309",
+          "#be123c",
           "#ffffff"
         );
         details.push({
@@ -3734,9 +4071,14 @@
         }
         setInputValueReliably(inputEl, "G");
         absentCount++;
+        clearRowCellHighlights(cells, { skipInputEl: inputEl });
+        if (slotDef.key.startsWith("yazili_")) {
+          applyCellVisualHighlight(cells[slotState.colIdx], "absent_g_cell", { styleInput: true });
+        }
         markScoreInputEl(inputEl, "absent");
-        attachInlineRowBadge(cells[nameColIdx], "G ✓", "#b45309", "#ffffff");
+        attachInlineRowBadge(cells[nameColIdx], "G ✓", "#c2410c", "#ffffff");
         syncInlineSubrowPillState(doc, rowNo, slotDef.key, "G", "absent");
+        refreshStudentSubrowToneAfterTransfer(doc, rowNo, tr, [slotDef.key]);
         details.push({
           schoolNumber: rowNo,
           pageName: rowName,
@@ -3769,9 +4111,11 @@
       const intScore = Math.round(numScore);
       setInputValueReliably(inputEl, String(intScore));
       filledCount++;
+      clearRowCellHighlights(cells, { skipInputEl: inputEl });
       markScoreInputEl(inputEl, "filled");
       attachInlineRowBadge(cells[nameColIdx], `${intScore} ✓`, "#047857", "#ffffff");
       syncInlineSubrowPillState(doc, rowNo, slotDef.key, String(intScore), "filled");
+      refreshStudentSubrowToneAfterTransfer(doc, rowNo, tr, [slotDef.key]);
       details.push({
         schoolNumber: rowNo,
         pageName: rowName,
@@ -3827,6 +4171,7 @@
 
   function clearInlinePreviewRows(doc) {
     if (!doc) return 0;
+    clearScoreVisualHighlights(doc);
     const removed = doc.querySelectorAll('tr[data-ho-preview-subrow="1"]');
     const count = removed.length;
     removed.forEach((tr) => tr.remove());
@@ -4036,8 +4381,13 @@
         return { ok: false, outcome: "SKIPPED_ABSENT", error: "G yazma kapalı." };
       }
       setInputValueReliably(inputEl, "G");
+      clearRowCellHighlights(cells, { skipInputEl: inputEl });
+      if (slotDef.key.startsWith("yazili_")) {
+        applyCellVisualHighlight(cells[slotState.colIdx], "absent_g_cell", { styleInput: true });
+      }
       markScoreInputEl(inputEl, "absent");
-      attachInlineRowBadge(cells[info.headerInfo.nameColIdx], "G ✓", "#b45309", "#ffffff");
+      attachInlineRowBadge(cells[info.headerInfo.nameColIdx], "G ✓", "#c2410c", "#ffffff");
+      refreshStudentSubrowToneAfterTransfer(doc, rowNo, studentTr, opts.activeSlots || [slotDef.key]);
       const saveEl = doc.getElementById("IOMToolbarActive1_kaydet_b");
       if (saveEl) {
         saveEl.style.outline = "3px solid #047857";
@@ -4060,8 +4410,10 @@
 
     const intScore = Math.round(numScore);
     setInputValueReliably(inputEl, String(intScore));
+    clearRowCellHighlights(cells, { skipInputEl: inputEl });
     markScoreInputEl(inputEl, "filled");
     attachInlineRowBadge(cells[info.headerInfo.nameColIdx], `${intScore} ✓`, "#047857", "#ffffff");
+    refreshStudentSubrowToneAfterTransfer(doc, rowNo, studentTr, opts.activeSlots || [slotDef.key]);
     const saveEl = doc.getElementById("IOMToolbarActive1_kaydet_b");
     if (saveEl) {
       saveEl.style.outline = "3px solid #047857";
@@ -4271,10 +4623,12 @@
     let readyToTransferStudents = 0;
     let sameScoreStudents = 0;
     let diffScoreStudents = 0;
+    let emptyScoreStudents = 0;
     let absentStudents = 0;
     let mismatchStudents = 0;
     let skipped6000PlusStudents = 0;
     let unmatchedStudents = 0;
+    const examSlotKeysForAbsent = ["yazili_1", "yazili_2", "yazili_3"];
     const missingNumberRowsAll = [];
     for (const slotKey of effectiveValidSlots) {
       const missingForSlot = (indexBySlot[slotKey] && indexBySlot[slotKey].missingNumberRows) || [];
@@ -4308,13 +4662,6 @@
 
       const isExcluded6000Row = Boolean(opts.exclude6000Plus && isStudentNumber6000Plus(rowNo));
 
-      const subTr = doc.createElement("tr");
-      subTr.setAttribute("data-ho-preview-subrow", "1");
-      subTr.setAttribute("data-ho-for-no", rowNo);
-      subTr.style.cssText = isExcluded6000Row
-        ? "background-color:#f8fafc;color:#1e293b;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #cbd5e1;"
-        : "background-color:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #7dd3fc;";
-
       let rowHasAnyMatch = false;
       let rowHasMismatch = false;
       let rowHasAbsent = false;
@@ -4324,9 +4671,30 @@
       const sourceHints = [];
       const diffHints = [];
       const rowSlotMatches = [];
+      const diffColIndices = new Set();
+      const emptyColIndices = new Set();
+      const absentGColIndices = new Set();
+
+      // e-Okul'da halihazırda 'G' (Sınava Girmedi) girilmiş sınav hücrelerini (sadece o sınav hücresi!) tespit et
+      for (const exSk of examSlotKeysForAbsent) {
+        const exSt = info.slotStates[exSk];
+        if (!exSt || exSt.colIdx === null || !cells[exSt.colIdx]) continue;
+        const exVal = normalizeComparableScoreVal(readCellTextOrInputValue(cells[exSt.colIdx]));
+        if (exVal === "G") {
+          absentGColIndices.add(exSt.colIdx);
+          if (effectiveValidSlots.includes(exSk)) rowHasAbsent = true;
+        }
+      }
 
       if (!isExcluded6000Row) {
         for (const slotKey of effectiveValidSlots) {
+          const slotColIdx = info.slotStates[slotKey].colIdx;
+          const existingRaw = readCellTextOrInputValue(cells[slotColIdx]);
+          const existingNorm = normalizeComparableScoreVal(existingRaw);
+          if (!existingNorm) {
+            emptyColIndices.add(slotColIdx);
+          }
+
           const pktRow = indexBySlot[slotKey].byNo.get(rowNo) || null;
           if (!pktRow) continue;
           const nameEval = opts.verifyName
@@ -4337,16 +4705,20 @@
             rowSlotMatches.push({ slotKey, pktRow, mismatch: true, nameEval });
           } else {
             rowHasAnyMatch = true;
-            const slotColIdx = info.slotStates[slotKey].colIdx;
-            const existingRaw = readCellTextOrInputValue(cells[slotColIdx]);
             const scoreCmp = compareExistingAndTargetScore(existingRaw, pktRow);
             const isAbs =
               pktRow.status === "ABSENT_G" || String(pktRow.score || "").toUpperCase() === "G";
-            if (isAbs && scoreCmp.state === "empty") rowHasAbsent = true;
+            if (isAbs && scoreCmp.state !== "different") {
+              rowHasAbsent = true;
+              if (slotKey.startsWith("yazili_")) {
+                absentGColIndices.add(slotColIdx);
+              }
+            }
             if (scoreCmp.state === "same") {
               rowSameCount++;
             } else if (scoreCmp.state === "different") {
               rowHasDiff = true;
+              diffColIndices.add(slotColIdx);
               const slotDef = resolveSlotDef(slotKey);
               diffHints.push(
                 `${effectiveValidSlots.length > 1 ? `${slotDef.label}: ` : ""}e-Okul ${scoreCmp.existingNorm} ≠ Hızlı Oku ${scoreCmp.targetNorm}`
@@ -4376,9 +4748,52 @@
         }
       }
 
+      const rowHasEmptyScore = Boolean(!isExcluded6000Row && emptyColIndices.size > 0);
       const rowAllSame = Boolean(
         rowHasAnyMatch && !rowHasMismatch && !rowHasDiff && !rowHasReady && rowSameCount > 0
       );
+
+      // e-Okul öğrenci satırına satır boyunca renk vurgularını uygula (td tabanlı — e-Okul hover ile bozulmaz!)
+      // - Çarpıklık (farklı not): Satır boyunca açık kırmızı + ilgili sınav hücresi koyu kırmızı
+      // - Notu girilmemiş (boş alan): Satır boyunca açık sarı-turuncu
+      // - Sınava girmeyen (G): SADECE o sınav hücresi turuncu (satırın geri kalanı boyanmaz!)
+      const studentRowTone = isExcluded6000Row
+        ? "none"
+        : rowHasDiff
+          ? "diff"
+          : rowHasEmptyScore
+            ? "empty"
+            : "none";
+      applyRowVisualHighlightsForStudent(cells, {
+        rowTone: studentRowTone,
+        diffColIndices,
+        emptyColIndices,
+        absentGColIndices,
+      });
+
+      const subRowTone = isExcluded6000Row
+        ? "excluded"
+        : rowHasDiff
+          ? "diff"
+          : rowHasEmptyScore
+            ? "empty"
+            : "normal";
+
+      const subTr = doc.createElement("tr");
+      subTr.setAttribute("data-ho-preview-subrow", "1");
+      subTr.setAttribute("data-ho-for-no", rowNo);
+      subTr.setAttribute("data-ho-row-tone", subRowTone);
+      subTr.style.cssText =
+        subRowTone === "excluded"
+          ? "background-color:#f8fafc;color:#1e293b;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #cbd5e1;"
+          : subRowTone === "diff"
+            ? "background-color:#fef2f2;color:#991b1b;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #be123c;"
+            : subRowTone === "empty"
+              ? "background-color:#fffbeb;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #f59e0b;"
+              : "background-color:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:11px;border-bottom:2px solid #7dd3fc;";
+
+      if (rowHasEmptyScore) emptyScoreStudents++;
+      if (rowHasAbsent && !isExcluded6000Row) absentStudents++;
 
       if (isExcluded6000Row) {
         skipped6000PlusStudents++;
@@ -4389,7 +4804,6 @@
         if (rowHasDiff) diffScoreStudents++;
         else if (rowAllSame) sameScoreStudents++;
         else readyToTransferStudents++;
-        if (rowHasAbsent) absentStudents++;
       } else {
         unmatchedStudents++;
       }
@@ -4398,9 +4812,14 @@
 
       for (let c = 0; c < totalCols; c++) {
         const td = doc.createElement("td");
-        td.style.cssText = isExcluded6000Row
-          ? "padding:3px 5px;vertical-align:middle;border:1px solid #cbd5e1;background-color:#f8fafc;color:#1e293b;"
-          : "padding:3px 5px;vertical-align:middle;border:1px solid #bae6fd;background-color:#f0f9ff;color:#0f172a;";
+        td.style.cssText =
+          subRowTone === "excluded"
+            ? "padding:3px 5px;vertical-align:middle;border:1px solid #cbd5e1;background-color:#f8fafc;color:#1e293b;"
+            : subRowTone === "diff"
+              ? "padding:3px 5px;vertical-align:middle;border:1px solid #fca5a5;background-color:#fef2f2;color:#991b1b;"
+              : subRowTone === "empty"
+                ? "padding:3px 5px;vertical-align:middle;border:1px solid #fcd34d;background-color:#fffbeb;color:#0f172a;"
+                : "padding:3px 5px;vertical-align:middle;border:1px solid #bae6fd;background-color:#f0f9ff;color:#0f172a;";
 
         if (c === noColIdx) {
           td.style.textAlign = "left";
@@ -4409,7 +4828,9 @@
           tag.textContent = isExcluded6000Row ? "🔒 6000+" : "⚡ Hızlı Oku";
           tag.style.cssText = isExcluded6000Row
             ? "display:inline-block;padding:1px 5px;border-radius:4px;background:#526071;color:#ffffff;font-size:10px;font-weight:800;"
-            : "display:inline-block;padding:1px 5px;border-radius:4px;background:#0369a1;color:#ffffff;font-size:10px;font-weight:800;";
+            : rowHasDiff
+              ? "display:inline-block;padding:1px 5px;border-radius:4px;background:#be123c;color:#ffffff;font-size:10px;font-weight:800;"
+              : "display:inline-block;padding:1px 5px;border-radius:4px;background:#0369a1;color:#ffffff;font-size:10px;font-weight:800;";
           td.appendChild(tag);
         } else if (c === nameColIdx) {
           td.style.textAlign = "left";
@@ -4445,22 +4866,14 @@
             const diffTag = doc.createElement("span");
             diffTag.textContent = "⚠ Farklı Not";
             diffTag.style.cssText =
-              "display:inline-block;padding:1px 6px;border-radius:4px;background:#b45309;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
+              "display:inline-block;padding:1px 6px;border-radius:4px;background:#be123c;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
             td.appendChild(diffTag);
             const diffDetail = doc.createElement("span");
             diffDetail.textContent = `${diffHints.join(" · ")} (Mevcut not korundu)`;
-            diffDetail.style.cssText = "font-size:10.5px;font-weight:700;color:#78350f;";
+            diffDetail.style.cssText = "font-size:10.5px;font-weight:700;color:#b91c1c;";
             td.appendChild(diffDetail);
           } else if (rowAllSame) {
-            const sameTag = doc.createElement("span");
-            sameTag.textContent = "✓ Aynı";
-            sameTag.style.cssText =
-              "display:inline-block;padding:1px 6px;border-radius:4px;background:#047857;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
-            td.appendChild(sameTag);
-            const sameDetail = doc.createElement("span");
-            sameDetail.textContent = "e-Okul'daki not ile birebir aynı (aktarım gerekmez)";
-            sameDetail.style.cssText = "font-size:10.5px;font-weight:700;color:#065f46;";
-            td.appendChild(sameDetail);
+            // Adı Soyadı altında gereksiz "✓ Aynı" ibaresi gösterilmez; sınav puanı sütunu altındaki "✓ Aynı" yeterlidir.
           } else if (rowHasAnyMatch) {
             const okTag = doc.createElement("span");
             okTag.textContent = "✓ Eşleşti";
@@ -4475,6 +4888,16 @@
                 : effectiveValidSlots.map((k) => resolveSlotDef(k).label).join(", ");
             detail.style.cssText = "font-size:10.5px;font-weight:700;color:#1e293b;";
             td.appendChild(detail);
+          } else if (rowHasEmptyScore) {
+            const missTag = doc.createElement("span");
+            missTag.textContent = "⚠ Notu Girilmemiş";
+            missTag.style.cssText =
+              "display:inline-block;padding:1px 6px;border-radius:4px;background:#b45309;color:#ffffff;font-size:10px;font-weight:800;margin-right:5px;";
+            td.appendChild(missTag);
+            const noneSp = doc.createElement("span");
+            noneSp.textContent = "Bu öğrenci için not bulunmuyor";
+            noneSp.style.cssText = "font-size:10.5px;font-weight:700;color:#92400e;";
+            td.appendChild(noneSp);
           } else {
             const noneSp = doc.createElement("span");
             noneSp.textContent = "Bu öğrenci için not bulunmuyor";
@@ -4486,7 +4909,15 @@
           const slotDef = resolveSlotDef(slotKey);
           const match = matchBySlot.get(slotKey);
           td.style.textAlign = "center";
-          td.style.backgroundColor = isExcluded6000Row ? "#f1f5f9" : "#e0f2fe";
+          td.style.backgroundColor = isExcluded6000Row
+            ? "#f1f5f9"
+            : diffColIndices.has(c)
+              ? "#fee2e2"
+              : absentGColIndices.has(c)
+                ? "#ffedd5"
+                : emptyColIndices.has(c)
+                  ? "#fef3c7"
+                  : "#e0f2fe";
 
           if (isExcluded6000Row) {
             const skipPill = doc.createElement("span");
@@ -4530,7 +4961,7 @@
                 "display:inline-block;padding:1px 6px;border-radius:5px;background:#e2e8f0;color:#334155;font-size:11px;font-weight:800;";
               td.appendChild(emptyPill);
             } else if (cmp.state === "same") {
-              // e-Okul'da zaten aynı puan kayıtlı -> puan yerine sadece "✓ Aynı" göster, aktarım yapma!
+              // e-Okul'da zaten aynı puan kayıtlı -> puan yerine sadece sınav sütunu altında "✓ Aynı" göster, aktarım yapma!
               const samePill = doc.createElement("span");
               samePill.textContent = "✓ Aynı";
               samePill.setAttribute("data-ho-score-state", "same");
@@ -4539,7 +4970,7 @@
                 "display:inline-block;padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-size:10.5px;font-weight:800;white-space:nowrap;";
               td.appendChild(samePill);
             } else if (cmp.state === "different") {
-              // e-Okul'da farklı not var -> varsayılan olarak üzerine yazmayı engelle, farkı ve puanı açıkça belirt!
+              // e-Okul'da farklı not var (çarpıklık!) -> kırmızı uyarı ile mevcut veriyi koru!
               if (hasEditableInput && opts.skipAlreadyFilled === false) {
                 const diffBtn = doc.createElement("button");
                 diffBtn.type = "button";
@@ -4549,13 +4980,14 @@
                 diffBtn.setAttribute("data-ho-score-state", "different");
                 diffBtn.title = `Farklı Not: e-Okul'da "${cmp.existingNorm}", Hızlı Oku'da "${valText}" var. Tıklayarak üzerine yazabilirsiniz (Dolu kutu koruma kapalı).`;
                 diffBtn.style.cssText =
-                  "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:52px;padding:2px 7px;border-radius:5px;border:1px solid #92400e;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:11.5px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;";
+                  "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:52px;padding:2px 7px;border-radius:5px;border:1px solid #9f1239;background:#be123c;color:#ffffff;font-family:ui-monospace,monospace;font-size:11.5px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;";
                 diffBtn.addEventListener("click", () => {
                   const res = transferSingleCellScore(doc, studentTr, slotKey, match.pktRow, {
                     verifyName: opts.verifyName,
                     skipAlreadyFilled: false,
                     allowAbsentG: opts.allowAbsentG,
                     exclude6000Plus: opts.exclude6000Plus,
+                    activeSlots: effectiveValidSlots,
                   });
                   if (res.ok) {
                     diffBtn.textContent = `${valText} ✓`;
@@ -4572,7 +5004,7 @@
                 diffPill.setAttribute("data-ho-score-state", "different");
                 diffPill.title = `${slotDef.label}: e-Okul'da "${cmp.existingNorm}" kayıtlı, Hızlı Oku'da "${valText}" görünüyor. Mevcut veri korunduğu için aktarım yapılmaz.`;
                 diffPill.style.cssText =
-                  "display:inline-block;padding:2px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:11px;font-weight:900;white-space:nowrap;";
+                  "display:inline-block;padding:2px 7px;border-radius:5px;background:#be123c;color:#ffffff;font-family:ui-monospace,monospace;font-size:11px;font-weight:900;white-space:nowrap;";
                 td.appendChild(diffPill);
               }
             } else if (hasEditableInput) {
@@ -4585,7 +5017,7 @@
               mergedBtn.setAttribute("data-ho-score-state", "empty");
               mergedBtn.title = `Tıklayın: ${slotDef.label} kutusuna ${valText} aktar${scoreMetaHint}`;
               mergedBtn.style.cssText = match.isAbsentG
-                ? "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:2px 7px;border-radius:5px;border:1px solid #92400e;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;"
+                ? "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:2px 7px;border-radius:5px;border:1px solid #9a3412;background:#c2410c;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;"
                 : "display:inline-flex;align-items:center;justify-content:center;gap:3px;min-width:44px;padding:2px 7px;border-radius:5px;border:1px solid #065f46;background:#047857;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;cursor:pointer;line-height:1.25;white-space:nowrap;";
               mergedBtn.addEventListener("click", () => {
                 const res = transferSingleCellScore(doc, studentTr, slotKey, match.pktRow, {
@@ -4593,12 +5025,13 @@
                   skipAlreadyFilled: opts.skipAlreadyFilled,
                   allowAbsentG: opts.allowAbsentG,
                   exclude6000Plus: opts.exclude6000Plus,
+                  activeSlots: effectiveValidSlots,
                 });
                 if (res.ok) {
                   mergedBtn.textContent = res.outcome === "ALREADY_SAME" ? "✓ Aynı" : `${valText} ✓`;
                   mergedBtn.setAttribute("data-ho-transferred", "1");
-                  mergedBtn.style.background = match.isAbsentG ? "#9a3412" : "#0369a1";
-                  mergedBtn.style.borderColor = match.isAbsentG ? "#7c2d12" : "#075985";
+                  mergedBtn.style.background = match.isAbsentG ? "#c2410c" : "#0369a1";
+                  mergedBtn.style.borderColor = match.isAbsentG ? "#9a3412" : "#075985";
                   mergedBtn.title = `${valText} değeri e-Okul kutusuna aktarıldı.`;
                 } else {
                   mergedBtn.textContent = `${valText} ⚠`;
@@ -4616,7 +5049,7 @@
               scorePill.setAttribute("data-ho-score-state", "empty_readonly");
               scorePill.title = `${slotDef.label} · Hızlı Oku Puanı: ${valText}${scoreMetaHint} (e-Okul veri girişi şu an kapalı / sadece önizleme)`;
               scorePill.style.cssText = match.isAbsentG
-                ? "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#b45309;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;"
+                ? "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#c2410c;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;"
                 : "display:inline-block;min-width:30px;padding:2px 7px;border-radius:5px;background:#047857;color:#ffffff;font-family:ui-monospace,monospace;font-size:12px;font-weight:900;white-space:nowrap;";
               td.appendChild(scorePill);
             }
@@ -4646,6 +5079,7 @@
                 skipAlreadyFilled: opts.skipAlreadyFilled,
                 allowAbsentG: opts.allowAbsentG,
                 exclude6000Plus: opts.exclude6000Plus,
+                activeSlots: effectiveValidSlots,
               });
               if (r.ok && (r.outcome === "FILLED" || r.outcome === "ABSENT_G")) {
                 okCnt++;
@@ -4681,7 +5115,11 @@
         "display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding:7px 10px;margin:6px 0;border-radius:8px;border:2px solid #0369a1;background:#f0f9ff;color:#0f172a;font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;font-size:12px;";
 
       const allAlreadySame = Boolean(
-        matchedStudents > 0 && readyToTransferStudents === 0 && diffScoreStudents === 0 && sameScoreStudents > 0
+        matchedStudents > 0 &&
+          readyToTransferStudents === 0 &&
+          diffScoreStudents === 0 &&
+          emptyScoreStudents === 0 &&
+          sameScoreStudents > 0
       );
 
       const leftDiv = doc.createElement("div");
@@ -4694,8 +5132,9 @@
             : `<span style="padding:2px 6px;border-radius:5px;background:#dcfce7;color:#065f46;border:1px solid #86efac;font-weight:800;font-size:11px">Aktarıma Hazır: ${readyToTransferStudents}</span>`
         }
         ${!allAlreadySame && sameScoreStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#047857;color:#ffffff;font-weight:800;font-size:11px">✓ Aynı (Girilmiş): ${sameScoreStudents}</span>` : ""}
-        ${diffScoreStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#b45309;color:#ffffff;font-weight:800;font-size:11px">⚠ Farklı Not (Korundu): ${diffScoreStudents}</span>` : ""}
-        ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #fcd34d;font-weight:800;font-size:11px">Girmedi (G): ${absentStudents}</span>` : ""}
+        ${emptyScoreStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#fef3c7;color:#92400e;border:1px solid #d97706;font-weight:800;font-size:11px">⚠ Notu Boş: ${emptyScoreStudents}</span>` : ""}
+        ${diffScoreStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">⚠ Farklı Not (Korundu): ${diffScoreStudents}</span>` : ""}
+        ${absentStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#c2410c;color:#ffffff;font-weight:800;font-size:11px">🟠 Girmedi (G): ${absentStudents}</span>` : ""}
         ${skipped6000PlusStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#526071;color:#ffffff;font-weight:800;font-size:11px">6000+ Muaf: ${skipped6000PlusStudents}</span>` : ""}
         ${mismatchStudents > 0 ? `<span style="padding:2px 6px;border-radius:5px;background:#be123c;color:#ffffff;font-weight:800;font-size:11px">İsim Uyuşmazlığı: ${mismatchStudents}</span>` : ""}
         ${missingNumberCount > 0 ? `<span title="Okul numarası eksik olan notlar yanlış öğrenciye yazılmaması için otomatik eşleştirilmez; Hızlı Oku'da okul numarasını tamamlayın." style="padding:2px 6px;border-radius:5px;background:#b45309;color:#ffffff;font-weight:800;font-size:11px">⚠ Okul No Eksik (Aktarılmadı): ${missingNumberCount}</span>` : ""}
@@ -4787,6 +5226,7 @@
       readyToTransferStudents,
       sameScoreStudents,
       diffScoreStudents,
+      emptyScoreStudents,
       absentStudents,
       mismatchStudents,
       skipped6000PlusStudents,
@@ -4930,6 +5370,8 @@
     transferSingleCellScore,
     renderInlinePreviewRows,
     clearInlinePreviewRows,
+    clearScoreVisualHighlights,
+    applyEokulPageScoreHighlights,
     activateSlotAndList,
     clearPageHighlights,
   };
@@ -6206,10 +6648,20 @@
     // Otomatik satır altı önizleme açıldıysa hemen göster; kapatıldıysa temizle
     if (prev.autoPreviewScores !== uiState.settings.autoPreviewScores) {
       if (uiState.settings.autoPreviewScores) {
-        runAutoInlineScorePreview();
+        const pv = runAutoInlineScorePreview();
+        if ((!pv || !pv.ok) && Core.applyEokulPageScoreHighlights) {
+          Core.applyEokulPageScoreHighlights(document, {
+            exclude6000Plus: uiState.settings.exclude6000Plus,
+          });
+        }
       } else {
         Core.clearInlinePreviewRows(document);
         uiState.lastPreviewResult = null;
+        if (Core.applyEokulPageScoreHighlights) {
+          Core.applyEokulPageScoreHighlights(document, {
+            exclude6000Plus: uiState.settings.exclude6000Plus,
+          });
+        }
       }
     } else if (
       document.getElementById("ho-inline-preview-banner") &&
@@ -6219,6 +6671,13 @@
         prev.allowAbsentG !== uiState.settings.allowAbsentG)
     ) {
       runInlineScorePreview(false);
+    } else if (
+      prev.exclude6000Plus !== uiState.settings.exclude6000Plus &&
+      Core.applyEokulPageScoreHighlights
+    ) {
+      Core.applyEokulPageScoreHighlights(document, {
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+      });
     }
 
     renderDock();
@@ -6255,6 +6714,11 @@
       }
     );
     uiState.lastPreviewResult = res;
+    if (res && !res.ok && Core.applyEokulPageScoreHighlights) {
+      Core.applyEokulPageScoreHighlights(document, {
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+      });
+    }
     if (!isAuto) {
       uiState.notice = res.ok ? "" : res.error;
       uiState.noticeTone = res.ok ? "ok" : res.noScoresForClass ? "info" : "err";
@@ -6613,8 +7077,18 @@
     }
 
     // 2) Varsayılan açık: Yüklü puan paketi varsa satır altında otomatik önizleme (aktarım yalnızca tıklanınca!)
+    // Not paketi yoksa/uyuşmuyorsa bile e-Okul'daki G sınav hücreleri (turuncu) ve boş not satırları (açık sarı-turuncu) belirginleştirilir.
     if (uiState.settings.autoPreviewScores && Object.keys(uiState.scorePacketsBySlot).length > 0) {
-      runAutoInlineScorePreview();
+      const pv = runAutoInlineScorePreview();
+      if ((!pv || !pv.ok) && Core.applyEokulPageScoreHighlights) {
+        Core.applyEokulPageScoreHighlights(document, {
+          exclude6000Plus: uiState.settings.exclude6000Plus,
+        });
+      }
+    } else if (Core.applyEokulPageScoreHighlights) {
+      Core.applyEokulPageScoreHighlights(document, {
+        exclude6000Plus: uiState.settings.exclude6000Plus,
+      });
     }
 
     renderDock();
@@ -6964,10 +7438,10 @@
       <input type="file" id="ho-score-file" accept=".json,application/json" class="hidden-input" />
       ${
         uiState.lastPreviewResult && uiState.lastPreviewResult.ok
-          ? `<div class="box ${uiState.lastPreviewResult.diffScoreStudents > 0 ? "warn" : "ok"}">
+          ? `<div class="box ${uiState.lastPreviewResult.diffScoreStudents > 0 ? "err" : uiState.lastPreviewResult.emptyScoreStudents > 0 ? "warn" : "ok"}">
                <strong>Satır Altı Önizleme ${s.autoPreviewScores ? "(Otomatik Aktif)" : "Eklendi"} ✓</strong> (${escapeHtml(uiState.lastPreviewResult.selectedSlotLabels.join(", "))})<br/>
-               Aktarıma Hazır: <strong>${uiState.lastPreviewResult.readyToTransferStudents ?? uiState.lastPreviewResult.matchedStudents}</strong>${uiState.lastPreviewResult.sameScoreStudents > 0 ? ` · ✓ Aynı: <strong>${uiState.lastPreviewResult.sameScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.diffScoreStudents > 0 ? ` · ⚠ Farklı (Korundu): <strong>${uiState.lastPreviewResult.diffScoreStudents}</strong>` : ""} · G: <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
-               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi (mevcut notlarla kıyaslandı).</em>" : "<br/><em>Otomatik aktarım yapılmaz — yalnızca boş kutulardaki puan düğmesine (ör. 75 ↑) tıkladığınızda aktarılır; aynı notlar '✓ Aynı', farklı notlar korunur.</em>"}
+               Aktarıma Hazır: <strong>${uiState.lastPreviewResult.readyToTransferStudents ?? uiState.lastPreviewResult.matchedStudents}</strong>${uiState.lastPreviewResult.emptyScoreStudents > 0 ? ` · ⚠ Notu Boş: <strong>${uiState.lastPreviewResult.emptyScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.sameScoreStudents > 0 ? ` · ✓ Aynı: <strong>${uiState.lastPreviewResult.sameScoreStudents}</strong>` : ""}${uiState.lastPreviewResult.diffScoreStudents > 0 ? ` · 🔴 Farklı (Korundu): <strong>${uiState.lastPreviewResult.diffScoreStudents}</strong>` : ""} · 🟠 G: <strong>${uiState.lastPreviewResult.absentStudents}</strong>${uiState.lastPreviewResult.skipped6000PlusStudents > 0 ? ` · 6000+ Muaf: <strong>${uiState.lastPreviewResult.skipped6000PlusStudents}</strong>` : ""} · Uyuşmazlık: <strong>${uiState.lastPreviewResult.mismatchStudents}</strong>
+               ${uiState.lastPreviewResult.isReadOnlyMode ? "<br/><em>Not girişi kapalı olduğu için yalnızca önizleme gösterildi (mevcut notlarla kıyaslandı).</em>" : "<br/><em>Otomatik aktarım yapılmaz — boş notlar açık sarı-turuncu, farklı notlar kırmızı, G sınav kutuları turuncu vurgulanır; aynı notlar yalnızca puan sütununda '✓ Aynı' görünür.</em>"}
              </div>`
           : ""
       }

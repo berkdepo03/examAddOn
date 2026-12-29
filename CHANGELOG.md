@@ -2,6 +2,18 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.7.2] - 2026-12-29
+### Notu Girilmeyen Satır Vurgusu (Açık Sarı-Turuncu), Çarpıklık Kırmızısı, `G` Sınav Hücresi Turuncusu & Sade `✓ Aynı` Görünümü
+- **Notu Girilmeyen / Boş Alan Satır Boyunca Vurgusu (`applyRowVisualHighlightsForStudent`, `applyEokulPageScoreHighlights`):**
+  - e-Okul'da ilgili sınav notu henüz girilmemiş (boş) olan 6000+ harici öğrencilerin satırı boyunca açık sarı-turuncu arka plan (`#fef3c7` + `#d97706` sol vurgu) uygulanır; böylece öğretmen sayfaya göz attığında notu boş kalan öğrencileri anında fark eder.
+  - Not aktarıldığı anda o öğrencinin boş satır vurgusu anında temizlenir; tüm vurgular `<td>` tabanlı uygulandığı için e-Okul'un satır `onmouseout` hareketiyle asla bozulmaz.
+- **Çarpıklık / Farklı Not Kırmızı Vurgusu (`1. Sınav`, `2. Sınav` vb.):**
+  - e-Okul'da halihazırda girilmiş olan not ile Hızlı Oku'dan yüklenen not farklıysa (çarpıklık), öğrencinin satırı boyunca açık kırmızı (`#fee2e2`), uyuşmayan sınav hücresi koyu kırmızı (`#fecaca` + `#be123c` çerçeve), alt satır uyarı rozetleri (`⚠ Farklı Not`, `⚠ Farklı: <puan>`) ve üst özet sayacı kırmızı (`#be123c`) ile belirginleştirilir.
+- **Sınava Girmeyen (`G`) Öğrenciler İçin Yalnızca İlgili Sınav Hücresinde Turuncu Vurgu:**
+  - `G` yazılan (veya `G` aktarılacak) öğrencilerin **yalnızca ilgili sınav puanı hücresi** (`1. Sınav`, `2. Sınav` vb.) belirgin turuncu (`#fed7aa` zemin, `#c2410c` çerçeve, `#9a3412` kalın yazı) ile işaretlenir; satırın geri kalan sütunları turuncuya boyanmaz.
+- **İsim Soyisim Altındaki Gereksiz `"Aynı"` İbaresinin Kaldırılması (`renderInlinePreviewRows`, `fillScoresIntoPage`):**
+  - e-Okul'daki notu Hızlı Oku ile birebir aynı olan öğrencilerde `Adı Soyadı` altındaki gereksiz `"✓ Aynı"` ve uzun açıklama satırı kaldırıldı; yalnızca ilgili sınav puanı sütunu altında **`✓ Aynı`** bildirimi gösterilir.
+
 ## [1.7.1] - 2026-12-29
 ### Öğretmen Onaylı Öğrenci Birleştirme (İsim/Soyad/Numara Benzerliği) & Eklenti İçi Anında Liste / Not Güncelleme
 - **Seçici Olası Aynı Öğrenci Algılama Motoru (`detectPotentialRosterMergeCandidates`, `computeZeroLossRosterDiff`):**
