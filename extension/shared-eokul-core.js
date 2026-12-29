@@ -14,7 +14,7 @@
   "use strict";
 
   const EXTENSION_NAME = "examAddOn";
-  const EXTENSION_VERSION = "1.7.2";
+  const EXTENSION_VERSION = "1.7.3";
   const STUDENT_NUMBER_6000_THRESHOLD = 6000;
   const REPOSITORY_URL = "https://github.com/berkdepo03/examAddOn";
   const BRIDGE_CHANNEL = "HIZLI_OKU_EOKUL_BRIDGE_V1";
@@ -259,6 +259,10 @@
         schoolNumber,
         fullName,
         className: String(row.className || "").trim(),
+        ...(row.gradeLevel ? { gradeLevel: String(row.gradeLevel).trim() } : {}),
+        ...(row.branchName ? { branchName: String(row.branchName).trim() } : {}),
+        ...(row.examTitle ? { examTitle: String(row.examTitle).trim() } : {}),
+        ...(row.targetSlot ? { targetSlot: String(row.targetSlot).trim() } : {}),
         rawScore,
         bonusDelta,
         score: status === "ABSENT_G" ? null : score,
@@ -449,6 +453,110 @@
     }
 
     return parserFn(rawObj, parsedVer, compatibilityStatus, warningMessage, options);
+  }
+
+  /**
+   * Tek sütunlu Puan Paketi (`v1.0.0`/`v1.1.0`) VEYA Hızlı Oku `v2.22.14+` tarafından
+   * üretilen Çoklu Sütun / Çoklu Sınav Birleşik Puan Paketini (`packetsBySlot` veya satır
+   * bazlı `targetSlot` içeren) tek adımda doğrular ve sütunlara ayırır.
+   */
+  function parseScoreBundleOrPacketByVersion(rawInput, options) {
+    let rawObj = rawInput;
+    if (typeof rawInput === "string") {
+      try {
+        rawObj = JSON.parse(rawInput);
+      } catch (err) {
+        return {
+          ok: false,
+          compatibilityStatus: "invalid_json",
+          error: `JSON sözdizimi hatası: ${err && err.message ? err.message : String(err)}`,
+        };
+      }
+    }
+
+    const baseParsed = parseScorePacketByVersion(rawObj, options);
+    if (!baseParsed.ok) return baseParsed;
+
+    const packetsBySlot = {};
+    const slotKeys = [];
+    const fallbackSlotKey = resolveSlotDef(
+      (options && options.fallbackSlot) || baseParsed.packet.targetSlot || "yazili_1"
+    ).key;
+
+    if (
+      rawObj &&
+      typeof rawObj === "object" &&
+      rawObj.packetsBySlot &&
+      typeof rawObj.packetsBySlot === "object" &&
+      !Array.isArray(rawObj.packetsBySlot)
+    ) {
+      for (const [rawSlotKey, rawSlotPkt] of Object.entries(rawObj.packetsBySlot)) {
+        if (!rawSlotPkt || typeof rawSlotPkt !== "object") continue;
+        const sk = resolveSlotDef(rawSlotPkt.targetSlot || rawSlotKey || fallbackSlotKey).key;
+        const subParsed = parseScorePacketByVersion(rawSlotPkt, { fallbackSlot: sk });
+        if (subParsed.ok && subParsed.packet && subParsed.packet.rows.length > 0) {
+          const normalizedSub = Object.assign({}, subParsed.packet, { targetSlot: sk });
+          packetsBySlot[sk] = packetsBySlot[sk]
+            ? mergeScorePacketsByClass(packetsBySlot[sk], normalizedSub)
+            : normalizedSub;
+          if (!slotKeys.includes(sk)) slotKeys.push(sk);
+        }
+      }
+    }
+
+    // `packetsBySlot` yoksa ama satırlarda birden fazla farklı `targetSlot` varsa satırları otomatik sütunlara ayır
+    if (slotKeys.length === 0) {
+      const rowSlots = new Set(
+        (baseParsed.packet.rows || [])
+          .map((r) => (r && r.targetSlot ? resolveSlotDef(r.targetSlot).key : ""))
+          .filter(Boolean)
+      );
+      if (rowSlots.size > 1) {
+        const grouped = new Map();
+        for (const r of baseParsed.packet.rows || []) {
+          const sk = r && r.targetSlot ? resolveSlotDef(r.targetSlot).key : fallbackSlotKey;
+          if (!grouped.has(sk)) grouped.set(sk, []);
+          grouped.get(sk).push(r);
+        }
+        for (const [sk, rList] of grouped.entries()) {
+          packetsBySlot[sk] = Object.assign({}, baseParsed.packet, {
+            targetSlot: sk,
+            studentCount: rList.length,
+            rows: rList,
+          });
+          slotKeys.push(sk);
+        }
+      } else {
+        const singleSk = rowSlots.size === 1 ? Array.from(rowSlots)[0] : fallbackSlotKey;
+        packetsBySlot[singleSk] = Object.assign({}, baseParsed.packet, { targetSlot: singleSk });
+        slotKeys.push(singleSk);
+      }
+    }
+
+    const totalStudentCount = slotKeys.reduce(
+      (sum, sk) => sum + ((packetsBySlot[sk] && packetsBySlot[sk].studentCount) || 0),
+      0
+    );
+    const uniqueClassSet = new Set();
+    for (const sk of slotKeys) {
+      for (const r of (packetsBySlot[sk] && packetsBySlot[sk].rows) || []) {
+        if (r && r.className) uniqueClassSet.add(r.className);
+      }
+    }
+
+    return {
+      ok: true,
+      isMultiSlotBundle: slotKeys.length > 1,
+      slotKeys,
+      packetsBySlot,
+      packet: packetsBySlot[slotKeys[0]] || baseParsed.packet,
+      totalStudentCount,
+      totalClassCount: uniqueClassSet.size,
+      includedTemplates: Array.isArray(rawObj && rawObj.includedTemplates)
+        ? rawObj.includedTemplates
+        : [],
+      compatibility: baseParsed.compatibility,
+    };
   }
 
   /**
@@ -5139,6 +5247,7 @@
     parseSemVer,
     compareSemVer,
     parseScorePacketByVersion,
+    parseScoreBundleOrPacketByVersion,
     createRosterBundlePayload,
     resolveSlotDef,
     normalizeNo,

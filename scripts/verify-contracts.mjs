@@ -2022,4 +2022,82 @@ test("29. Boş not satırı (açık sarı-turuncu), çarpıklık (kırmızı), G
   assert.equal(doc.querySelectorAll("[data-ho-cell-highlight]").length, 0);
 });
 
+test("30. Çoklu sınav / çoklu sütun (1. Yazılı + 2. Yazılı + 1. Etkinlik) tek paket ayrıştırma ve geriye dönük uyumluluk (v1.7.3)", () => {
+  const multiBundle = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    contractMajor: 1,
+    examTitle: "5. Sınıflar + 6. Sınıflar · 1. Yazılı + 2. Yazılı + 1. Etkinlik",
+    gradeLevel: "5. Sınıf + 6. Sınıf",
+    branchName: "Bilişim Teknolojileri ve Yazılım",
+    scopeLabel: "5. Sınıflar + 6. Sınıflar · 1. Yazılı + 2. Yazılı + 1. Etkinlik (2 Sınıf)",
+    targetSlot: "yazili_1",
+    isMultiSlotBundle: true,
+    slots: ["yazili_1", "yazili_2", "perf_1"],
+    includedTemplates: [
+      { templateId: "tpl-5-y1", examTitle: "1. Dönem 1. Yazılı", gradeLevel: "5. Sınıf", branchName: "Bilişim", targetSlot: "yazili_1", targetSlotLabel: "1. Yazılı", classCount: 1, classes: ["5-O"], studentCount: 1 },
+      { templateId: "tpl-6-y2", examTitle: "1. Dönem 2. Yazılı", gradeLevel: "6. Sınıf", branchName: "Bilişim", targetSlot: "yazili_2", targetSlotLabel: "2. Yazılı", classCount: 1, classes: ["6-E"], studentCount: 1 },
+      { templateId: "tpl-6-p1", examTitle: "1. Etkinlik", gradeLevel: "6. Sınıf", branchName: "Bilişim", targetSlot: "perf_1", targetSlotLabel: "1. Etkinlik", classCount: 1, classes: ["6-E"], studentCount: 1 },
+    ],
+    packetsBySlot: {
+      yazili_1: {
+        format: "hizli-oku.eokul.score-packet",
+        schemaVersion: "1.1.0",
+        targetSlot: "yazili_1",
+        gradeLevel: "5. Sınıf",
+        rows: [
+          { schoolNumber: "201", fullName: "DENİZ YILDIZ", className: "5-O", gradeLevel: "5. Sınıf", targetSlot: "yazili_1", score: 90, status: "SCORED" },
+        ],
+      },
+      yazili_2: {
+        format: "hizli-oku.eokul.score-packet",
+        schemaVersion: "1.1.0",
+        targetSlot: "yazili_2",
+        gradeLevel: "6. Sınıf",
+        rows: [
+          { schoolNumber: "305", fullName: "KEREM AYDIN", className: "6-E", gradeLevel: "6. Sınıf", targetSlot: "yazili_2", score: 84, status: "SCORED" },
+        ],
+      },
+      perf_1: {
+        format: "hizli-oku.eokul.score-packet",
+        schemaVersion: "1.1.0",
+        targetSlot: "perf_1",
+        gradeLevel: "6. Sınıf",
+        rows: [
+          { schoolNumber: "305", fullName: "KEREM AYDIN", className: "6-E", gradeLevel: "6. Sınıf", targetSlot: "perf_1", score: 95, status: "SCORED" },
+        ],
+      },
+    },
+    rows: [
+      { schoolNumber: "201", fullName: "DENİZ YILDIZ", className: "5-O", gradeLevel: "5. Sınıf", targetSlot: "yazili_1", score: 90, status: "SCORED" },
+      { schoolNumber: "305", fullName: "KEREM AYDIN", className: "6-E", gradeLevel: "6. Sınıf", targetSlot: "yazili_2", score: 84, status: "SCORED" },
+      { schoolNumber: "305", fullName: "KEREM AYDIN", className: "6-E", gradeLevel: "6. Sınıf", targetSlot: "perf_1", score: 95, status: "SCORED" },
+    ],
+  };
+
+  const parsedMulti = Core.parseScoreBundleOrPacketByVersion(multiBundle);
+  assert.equal(parsedMulti.ok, true);
+  assert.equal(parsedMulti.isMultiSlotBundle, true);
+  assert.deepEqual(Array.from(parsedMulti.slotKeys), ["yazili_1", "yazili_2", "perf_1"]);
+  assert.equal(parsedMulti.totalStudentCount, 3);
+  assert.equal(parsedMulti.totalClassCount, 2);
+  assert.equal(parsedMulti.packetsBySlot.yazili_1.rows[0].score, 90);
+  assert.equal(parsedMulti.packetsBySlot.yazili_1.rows[0].gradeLevel, "5. Sınıf");
+  assert.equal(parsedMulti.packetsBySlot.yazili_2.rows[0].score, 84);
+  assert.equal(parsedMulti.packetsBySlot.perf_1.rows[0].score, 95);
+
+  // Eski tek sütunlu v1.1.0 puan paketi de tek geçişte uyumlu okunmalı
+  const singleLegacy = {
+    format: "hizli-oku.eokul.score-packet",
+    schemaVersion: "1.1.0",
+    targetSlot: "yazili_1",
+    rows: [{ schoolNumber: "401", fullName: "SELİN DEMİR", className: "7-A", score: 88, status: "SCORED" }],
+  };
+  const parsedSingle = Core.parseScoreBundleOrPacketByVersion(singleLegacy);
+  assert.equal(parsedSingle.ok, true);
+  assert.equal(parsedSingle.isMultiSlotBundle, false);
+  assert.deepEqual(Array.from(parsedSingle.slotKeys), ["yazili_1"]);
+  assert.equal(parsedSingle.packetsBySlot.yazili_1.rows[0].score, 88);
+});
+
 console.log(`[examAddOn verify-contracts] Tümü geçti (${passed}/${passed}) ✓`);

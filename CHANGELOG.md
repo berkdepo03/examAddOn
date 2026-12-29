@@ -2,6 +2,14 @@
 
 Tüm sürümler [Semantic Versioning (SemVer)](https://semver.org/) standardını izler.
 
+## [1.7.3] - 2026-12-29
+### Çoklu Sınav / Çoklu Sütun Tek Paket Desteği (`1. Yazılı` + `2. Yazılı` + `1.–3. Etkinlik` + `1.–2. Proje` Tek Seferde Yükleme)
+- **Birleşik Çoklu Sütun Not Paketi Ayrıştırıcısı (`parseScoreBundleOrPacketByVersion`, `shared-eokul-core.js`):**
+  - Hızlı Oku `v2.22.14` üzerinden tek seferde indirilen veya canlı köprüyle gönderilen çoklu sınav / çoklu alan (`packetsBySlot` içeren) `v1.1.0` puan paketlerini tek adımda tüm hedeflenen e-Okul sütunlarına (`yazili_1`, `yazili_2`, `yazili_3`, `perf_1`, `perf_2`, `perf_3`, `proje_1`, `proje_2`) ayırıp mevcut sınıflarla kayıpsız birleştirir.
+  - Eski tek sütunlu `v1.0.0` ve `v1.1.0` puan paketleriyle %100 geriye dönük uyumludur; her satırdaki `gradeLevel`, `branchName`, `examTitle` ve `targetSlot` meta alanlarını korur.
+- **Tek Seferde Çoklu Alan Yükleme ve Anında Önizleme (`content-hizlioku.js`, `content-eokul.js`, `popup.js`):**
+  - Gerek **Not Dosyası Yükle** gerek **Hızlı Oku'dan Canlı Çek / Aktar** adımlarında pakette yer alan tüm alanlar (ör. 1. Yazılı + 2. Yazılı + 1. Etkinlik) tek seferde `hoScorePacketsBySlot` içine yüklenir, tüm yüklü sütunlar otomatik seçilip satır altı önizlemeye alınır ve kaç alan / kaç sınıf / kaç not kaydı yüklendiği sade Türkçe bildirimle özetlenir.
+
 ## [1.7.2] - 2026-12-29
 ### Notu Girilmeyen Satır Vurgusu (Açık Sarı-Turuncu), Çarpıklık Kırmızısı, `G` Sınav Hücresi Turuncusu & Sade `✓ Aynı` Görünümü
 - **Notu Girilmeyen / Boş Alan Satır Boyunca Vurgusu (`applyRowVisualHighlightsForStudent`, `applyEokulPageScoreHighlights`):**

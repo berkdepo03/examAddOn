@@ -102,7 +102,9 @@
   let pendingSitePullResolve = null;
 
   async function acceptIncomingScorePacket(rawPacket, siteRosters) {
-    const parsed = Core.parseScorePacketByVersion(rawPacket);
+    const parserFn =
+      Core.parseScoreBundleOrPacketByVersion || Core.parseScorePacketByVersion;
+    const parsed = parserFn(rawPacket);
     if (!parsed.ok) {
       return {
         ok: false,
@@ -111,24 +113,44 @@
       };
     }
 
-    const packet = parsed.packet;
     const existing = await storageGet(["hoScorePacketsBySlot"]);
     const map = Object.assign({}, existing.hoScorePacketsBySlot || {});
-    const slotKey = Core.resolveSlotDef(packet.targetSlot || "yazili_1").key;
-    const mergedPacket = Core.mergeScorePacketsByClass
-      ? Core.mergeScorePacketsByClass(map[slotKey], packet)
-      : packet;
-    map[slotKey] = mergedPacket;
+    const incomingSlotKeys =
+      parsed.packetsBySlot && Array.isArray(parsed.slotKeys) && parsed.slotKeys.length > 0
+        ? parsed.slotKeys
+        : [Core.resolveSlotDef((parsed.packet && parsed.packet.targetSlot) || "yazili_1").key];
+    const incomingMap = parsed.packetsBySlot || { [incomingSlotKeys[0]]: parsed.packet };
+    const mergedSlotKeys = [];
+    let totalIncomingRows = 0;
 
-    const toSave = { hoScorePacket: mergedPacket, hoScorePacketsBySlot: map };
+    for (const rawSk of incomingSlotKeys) {
+      const slotKey = Core.resolveSlotDef(rawSk).key;
+      const slotPkt = incomingMap[rawSk] || incomingMap[slotKey];
+      if (!slotPkt) continue;
+      const normalized = Object.assign({}, slotPkt, { targetSlot: slotKey });
+      const mergedPacket = Core.mergeScorePacketsByClass
+        ? Core.mergeScorePacketsByClass(map[slotKey], normalized)
+        : normalized;
+      map[slotKey] = mergedPacket;
+      if (!mergedSlotKeys.includes(slotKey)) mergedSlotKeys.push(slotKey);
+      totalIncomingRows += (slotPkt.rows || []).length;
+    }
+
+    const primarySlot = mergedSlotKeys[0] || "yazili_1";
+    const primaryPacket = map[primarySlot] || parsed.packet;
+    const toSave = { hoScorePacket: primaryPacket, hoScorePacketsBySlot: map };
     if (siteRosters) toSave.hoSiteRostersByClass = siteRosters;
     await storageSet(toSave);
 
     return {
       ok: true,
-      packet: mergedPacket,
+      packet: primaryPacket,
+      rawBundle: rawPacket,
       compatibility: parsed.compatibility,
+      loadedSlotKeys: mergedSlotKeys,
       loadedSlotCount: Object.keys(map).length,
+      totalIncomingRows,
+      isMultiSlotBundle: mergedSlotKeys.length > 1,
     };
   }
 
@@ -160,10 +182,11 @@
       }
       postToPage("PUSH_SCORES_ACK", {
         ok: true,
-        studentCount: res.packet.studentCount,
+        studentCount: res.totalIncomingRows || res.packet.studentCount,
         scopeLabel: res.packet.scopeLabel || "",
         schemaVersion: res.packet.schemaVersion,
         compatibility: res.compatibility,
+        loadedSlotKeys: res.loadedSlotKeys || [],
         loadedSlotCount: res.loadedSlotCount,
       });
       return;
@@ -180,7 +203,7 @@
       if (typeof pendingSitePullResolve === "function") {
         const fn = pendingSitePullResolve;
         pendingSitePullResolve = null;
-        fn(res);
+        fn(Object.assign({}, res, { packet: rawPacket || res.packet }));
       }
       return;
     }

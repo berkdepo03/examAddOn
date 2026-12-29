@@ -46,26 +46,52 @@
     if (!Core) {
       return { ok: false, error: "Çekirdek modül (shared-eokul-core.js) yüklenemedi." };
     }
-    const parsed = Core.parseScorePacketByVersion(rawPkt, {
+    const parserFn =
+      Core.parseScoreBundleOrPacketByVersion || Core.parseScorePacketByVersion;
+    const parsed = parserFn(rawPkt, {
       fallbackSlot: preferredSlot || $("sel-slot").value || "yazili_1",
     });
     if (!parsed.ok) {
       return parsed;
     }
-    const sk = Core.resolveSlotDef(
-      preferredSlot || parsed.packet.targetSlot || $("sel-slot").value || "yazili_1"
-    ).key;
-    const normalized = Object.assign({}, parsed.packet, { targetSlot: sk });
-    const merged = Core.mergeScorePacketsByClass
-      ? Core.mergeScorePacketsByClass(state.scorePacketsBySlot[sk], normalized)
-      : normalized;
-    state.scorePacketsBySlot[sk] = merged;
-    state.scorePacket = merged;
-    $("sel-slot").value = sk;
-    if (!state.selectedSlots.includes(sk)) {
-      state.selectedSlots = [...state.selectedSlots, sk];
+
+    const incomingSlots =
+      parsed.packetsBySlot && Array.isArray(parsed.slotKeys) && parsed.slotKeys.length > 0
+        ? parsed.slotKeys
+        : [
+            Core.resolveSlotDef(
+              preferredSlot || (parsed.packet && parsed.packet.targetSlot) || $("sel-slot").value || "yazili_1"
+            ).key,
+          ];
+    const incomingMap = parsed.packetsBySlot || { [incomingSlots[0]]: parsed.packet };
+    const mergedSlotKeys = [];
+    let totalLoadedRows = 0;
+
+    for (const rawSk of incomingSlots) {
+      const sk = Core.resolveSlotDef(rawSk).key;
+      const slotPkt = incomingMap[rawSk] || incomingMap[sk];
+      if (!slotPkt) continue;
+      const normalized = Object.assign({}, slotPkt, { targetSlot: sk });
+      const merged = Core.mergeScorePacketsByClass
+        ? Core.mergeScorePacketsByClass(state.scorePacketsBySlot[sk], normalized)
+        : normalized;
+      state.scorePacketsBySlot[sk] = merged;
+      if (!state.selectedSlots.includes(sk)) {
+        state.selectedSlots = [...state.selectedSlots, sk];
+      }
+      if (!mergedSlotKeys.includes(sk)) mergedSlotKeys.push(sk);
+      totalLoadedRows += (slotPkt.rows || []).length;
     }
-    return Object.assign({}, parsed, { packet: merged });
+
+    const primarySk = mergedSlotKeys[0] || $("sel-slot").value || "yazili_1";
+    state.scorePacket = state.scorePacketsBySlot[primarySk] || parsed.packet;
+    $("sel-slot").value = primarySk;
+    return Object.assign({}, parsed, {
+      packet: state.scorePacket,
+      loadedSlotKeys: mergedSlotKeys,
+      totalLoadedRows,
+      isMultiSlotBundle: mergedSlotKeys.length > 1,
+    });
   }
 
   function callApi(fn, ctx, ...args) {
@@ -946,10 +972,16 @@
         hoScorePacket: state.scorePacket,
         hoScorePacketsBySlot: state.scorePacketsBySlot,
       });
+      const slotNames = (reg.loadedSlotKeys || [reg.packet.targetSlot || "yazili_1"])
+        .map((sk) => Core.resolveSlotDef(sk).label)
+        .join(", ");
+      const multiSummary = reg.isMultiSlotBundle
+        ? `${reg.loadedSlotKeys.length} alan (${slotNames}) · ${reg.totalLoadedRows} not`
+        : `${reg.packet.studentCount} öğr.`;
       showGlobalMsg(
         reg.compatibility.hasWarning
-          ? `Notlar alındı (${reg.packet.studentCount} öğr.). ${reg.compatibility.warning}`
-          : `Hızlı Oku'dan notlar alındı (${reg.packet.studentCount} öğr. ✓).`,
+          ? `Notlar alındı (${multiSummary}). ${reg.compatibility.warning}`
+          : `Hızlı Oku'dan notlar tek seferde alındı (${multiSummary} ✓).`,
         reg.compatibility.hasWarning ? "warn" : "ok"
       );
     } else {
@@ -983,10 +1015,16 @@
           hoScorePacket: state.scorePacket,
           hoScorePacketsBySlot: state.scorePacketsBySlot,
         });
+        const slotNames = (reg.loadedSlotKeys || [reg.packet.targetSlot || "yazili_1"])
+          .map((sk) => Core.resolveSlotDef(sk).label)
+          .join(", ");
+        const multiSummary = reg.isMultiSlotBundle
+          ? `${reg.loadedSlotKeys.length} alan (${slotNames}) · ${reg.totalLoadedRows} not`
+          : `${slotNames} (${reg.packet.studentCount} öğr.)`;
         showGlobalMsg(
           reg.compatibility.hasWarning
-            ? `Not dosyası yüklendi (${reg.packet.studentCount} öğr.). ${reg.compatibility.warning}`
-            : `Not dosyası yüklendi (${reg.packet.studentCount} öğr. ✓).`,
+            ? `Not dosyası yüklendi (${multiSummary}). ${reg.compatibility.warning}`
+            : `Not dosyası tek seferde yüklendi (${multiSummary} ✓).`,
           reg.compatibility.hasWarning ? "warn" : "ok"
         );
       } catch (err) {

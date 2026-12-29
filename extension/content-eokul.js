@@ -1296,26 +1296,52 @@
   }
 
   function syncPacketIntoSlotMap(rawPkt, preferredSlot) {
-    const parsed = Core.parseScorePacketByVersion(rawPkt, {
+    const parserFn =
+      Core.parseScoreBundleOrPacketByVersion || Core.parseScorePacketByVersion;
+    const parsed = parserFn(rawPkt, {
       fallbackSlot: preferredSlot || uiState.slotKey || "yazili_1",
     });
     if (!parsed.ok) {
       return parsed;
     }
-    const sk = Core.resolveSlotDef(
-      preferredSlot || parsed.packet.targetSlot || uiState.slotKey || "yazili_1"
-    ).key;
-    const normalized = Object.assign({}, parsed.packet, { targetSlot: sk });
-    const merged = Core.mergeScorePacketsByClass
-      ? Core.mergeScorePacketsByClass(uiState.scorePacketsBySlot[sk], normalized)
-      : normalized;
-    uiState.scorePacketsBySlot[sk] = merged;
-    uiState.scorePacket = merged;
-    uiState.slotKey = sk;
-    if (!uiState.selectedPreviewSlots.includes(sk)) {
-      uiState.selectedPreviewSlots = [...uiState.selectedPreviewSlots, sk];
+
+    const incomingSlots =
+      parsed.packetsBySlot && Array.isArray(parsed.slotKeys) && parsed.slotKeys.length > 0
+        ? parsed.slotKeys
+        : [
+            Core.resolveSlotDef(
+              preferredSlot || (parsed.packet && parsed.packet.targetSlot) || uiState.slotKey || "yazili_1"
+            ).key,
+          ];
+    const incomingMap = parsed.packetsBySlot || { [incomingSlots[0]]: parsed.packet };
+    const mergedSlotKeys = [];
+    let totalMergedRows = 0;
+
+    for (const rawSk of incomingSlots) {
+      const sk = Core.resolveSlotDef(rawSk).key;
+      const slotPkt = incomingMap[rawSk] || incomingMap[sk];
+      if (!slotPkt) continue;
+      const normalized = Object.assign({}, slotPkt, { targetSlot: sk });
+      const merged = Core.mergeScorePacketsByClass
+        ? Core.mergeScorePacketsByClass(uiState.scorePacketsBySlot[sk], normalized)
+        : normalized;
+      uiState.scorePacketsBySlot[sk] = merged;
+      if (!uiState.selectedPreviewSlots.includes(sk)) {
+        uiState.selectedPreviewSlots = [...uiState.selectedPreviewSlots, sk];
+      }
+      if (!mergedSlotKeys.includes(sk)) mergedSlotKeys.push(sk);
+      totalMergedRows += (slotPkt.rows || []).length;
     }
-    return Object.assign({}, parsed, { packet: merged });
+
+    const primarySk = mergedSlotKeys[0] || uiState.slotKey || "yazili_1";
+    uiState.slotKey = primarySk;
+    uiState.scorePacket = uiState.scorePacketsBySlot[primarySk] || parsed.packet;
+    return Object.assign({}, parsed, {
+      packet: uiState.scorePacket,
+      loadedSlotKeys: mergedSlotKeys,
+      totalLoadedRows: totalMergedRows,
+      isMultiSlotBundle: mergedSlotKeys.length > 1,
+    });
   }
 
   function escapeHtml(s) {
@@ -2611,9 +2637,16 @@
           if (uiState.settings.autoPreviewScores) {
             runAutoInlineScorePreview();
           }
+          const loadedKeys = Array.isArray(result.loadedSlotKeys) && result.loadedSlotKeys.length > 0
+            ? result.loadedSlotKeys
+            : [targetKey];
+          const slotNamesText = loadedKeys.map((sk) => Core.resolveSlotDef(sk).label).join(", ");
+          const countText = result.isMultiSlotBundle
+            ? `${loadedKeys.length} alan (${slotNamesText}) · ${result.totalLoadedRows || result.packet.studentCount} kayıt`
+            : `${slotNamesText} (${result.packet.studentCount} öğr.)`;
           uiState.notice = result.compatibility.hasWarning
-            ? `${Core.resolveSlotDef(targetKey).label} notları yüklendi (${result.packet.studentCount} öğr.). ${result.compatibility.warning}`
-            : `${Core.resolveSlotDef(targetKey).label} notları yüklendi (${result.packet.studentCount} öğr. ✓).`;
+            ? `${countText} yüklendi. ${result.compatibility.warning}`
+            : `${countText} tek seferde yüklendi ✓.`;
           uiState.noticeTone = result.compatibility.hasWarning ? "warn" : "ok";
         } catch (err) {
           uiState.notice = `Not dosyası okunamadı. Lütfen Hızlı Oku'dan indirdiğiniz geçerli not dosyasını seçin.`;
